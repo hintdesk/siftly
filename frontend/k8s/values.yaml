@@ -1,0 +1,21 @@
+replicaCount: 1
+
+image:
+  repository: registry.example.invalid/siftly/frontend
+  tag: replace-me
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+service:
+  port: 8080
+
+api:
+  serviceName: siftly-aspnet-core
+  servicePort: 80
+
+ingress:
+  className: nginx
+  hostname: siftly.example.com
+  tlsSecretName: siftly-frontend-tls
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"

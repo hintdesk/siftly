@@ -1,0 +1,71 @@
+global:
+  security:
+    allowInsecureImages: true
+
+image:
+  registry: registry.example.invalid
+  repository: siftly/api
+  tag: "replace-me"
+  pullPolicy: IfNotPresent
+
+appFromExternalRepo:
+  enabled: false
+
+command:
+  - dotnet
+args:
+  - /app/Hintdesk.Siftly.Api.dll
+
+replicaCount: 1
+updateStrategy:
+  type: Recreate
+
+podSecurityContext:
+  enabled: true
+  fsGroup: 1654
+containerSecurityContext:
+  enabled: true
+  runAsUser: 1654
+  runAsGroup: 1654
+  runAsNonRoot: true
+  readOnlyRootFilesystem: true
+
+extraEnvVars:
+  - name: DataProtection__KeyRingPath
+    value: /var/siftly/keys
+  - name: Frontend__Origin
+    value: https://siftly.example.com
+extraEnvVarsSecret: siftly-api-secrets
+
+extraVolumes:
+  - name: data-protection-keys
+    persistentVolumeClaim:
+      claimName: siftly-data-protection
+extraVolumeMounts:
+  - name: data-protection-keys
+    mountPath: /var/siftly/keys
+
+customLivenessProbe:
+  tcpSocket:
+    port: http
+  initialDelaySeconds: 10
+  periodSeconds: 20
+customReadinessProbe:
+  tcpSocket:
+    port: http
+  periodSeconds: 10
+customStartupProbe:
+  tcpSocket:
+    port: http
+  periodSeconds: 10
+  failureThreshold: 30
+
+ingress:
+  enabled: true
+  ingressClassName: nginx
+  hostname: siftly-api.example.com
+  path: /
+  pathType: Prefix
+  tls: true
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"

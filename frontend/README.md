@@ -16,7 +16,9 @@ $env:NODE_EXTRA_CA_CERTS = "$env:TEMP\siftly-devcert.pem"
 npm start
 ```
 
-In deployments, configure the frontend's web server to proxy `/api` to the API.
+For deployment, the frontend Helm chart routes `/api` to the backend at the
+ingress while keeping browser requests on the frontend origin. See
+[`k8s/README.md`](k8s/README.md).
 
 To start a local development server, run:
 
