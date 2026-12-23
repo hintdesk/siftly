@@ -1,0 +1,13 @@
+api/.vs/Hintdesk.Siftly.Api.slnx/*
+api/.vs/Hintdesk.Siftly.Api/CopilotIndices/*
+api/.vs/*
+api/Hintdesk.Siftly.Api.Tests/bin/*
+api/Hintdesk.Siftly.Api.Tests/obj/*
+api/Hintdesk.Siftly.Api/bin/*
+api/Hintdesk.Siftly.Api/obj/*
+docs/superpowers/*
+frontend/.angular/cache/*
+frontend/node_modules/*
+frontend/dist/*
+auth.txt
+frontend/.vscode/*

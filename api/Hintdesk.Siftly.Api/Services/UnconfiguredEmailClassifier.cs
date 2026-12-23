@@ -1,0 +1,12 @@
+using Hintdesk.Siftly.Api.Models;
+
+namespace Hintdesk.Siftly.Api.Services;
+
+public sealed class UnconfiguredEmailClassifier : IEmailClassifier
+{
+    public Task<IReadOnlyList<CategoryProbability>> ClassifyAsync(
+        EmailMessage email,
+        IReadOnlyList<Category> categories,
+        CancellationToken cancellationToken) =>
+        throw new InvalidOperationException("The Microsoft Decision classifier is not configured.");
+}

@@ -1,0 +1,63 @@
+using Hintdesk.Siftly.Api.Models;
+using Hintdesk.Siftly.Api.Services;
+
+namespace Hintdesk.Siftly.Api.Tests.Mail;
+
+public sealed class TestImapMailboxClient : IImapMailboxClient
+{
+    public ImapFetchResult LatestResult { get; set; } = new(1, []);
+    public ImapFetchResult NewResult { get; set; } = new(1, []);
+    public bool BlockFetch { get; set; }
+    public int? LastLatestLimit { get; private set; }
+    public MailboxCursor? LastCursor { get; private set; }
+    public ImapConnectionSettings? TestedConnection { get; private set; }
+    public TaskCompletionSource FetchStarted { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource ReleaseFetch { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task TestConnectionAsync(
+        ImapConnectionSettings connection,
+        CancellationToken cancellationToken)
+    {
+        TestedConnection = connection;
+        return Task.CompletedTask;
+    }
+
+    public async Task<ImapFetchResult> FetchLatestAsync(
+        ImapConnectionSettings connection,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        LastLatestLimit = limit;
+        FetchStarted.TrySetResult();
+        if (BlockFetch)
+        {
+            await ReleaseFetch.Task.WaitAsync(cancellationToken);
+        }
+
+        return new ImapFetchResult(
+            LatestResult.UidValidity,
+            LatestResult.Messages.TakeLast(limit).ToArray());
+    }
+
+    public Task<ImapFetchResult> FetchNewAsync(
+        ImapConnectionSettings connection,
+        MailboxCursor cursor,
+        CancellationToken cancellationToken)
+    {
+        LastCursor = cursor;
+        return Task.FromResult(NewResult);
+    }
+}
+
+public sealed class TestEmailClassifier(
+    Func<EmailMessage, IReadOnlyList<Category>, CancellationToken, Task<IReadOnlyList<CategoryProbability>>> classify)
+    : IEmailClassifier
+{
+    public Task<IReadOnlyList<CategoryProbability>> ClassifyAsync(
+        EmailMessage email,
+        IReadOnlyList<Category> categories,
+        CancellationToken cancellationToken) =>
+        classify(email, categories, cancellationToken);
+}

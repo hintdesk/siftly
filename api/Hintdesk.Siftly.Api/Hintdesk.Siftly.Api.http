@@ -1,0 +1,62 @@
+@Hintdesk.Siftly.Api_HostAddress = http://localhost:5126
+
+# Local setup (PowerShell). Keep credentials out of this file and source control.
+# Set ConnectionStrings__DefaultConnection, InitialAdmin__Email, InitialAdmin__Password,
+# Foundry__Endpoint, Foundry__DeploymentName, and Foundry__ApiKey in the API process environment.
+# From this project folder, apply migrations with dotnet ef database update, then run the API
+# with the "http" launch profile. Set Frontend__Origin only when the Angular origin differs.
+# Frontend:Origin defaults to http://localhost:4200.
+# Use a test IMAP account that supports TLS on port 993; connecting queues the initial 10-message import.
+#
+# First request the antiforgery token, then copy requestToken below and keep the returned cookie
+# for the login and write requests. The session cookie authenticates subsequent requests.
+@csrfToken = paste-request-token-here
+@adminEmail = admin@example.test
+@mailboxId = replace-with-owned-mailbox-id
+@jobId = replace-with-job-id-from-response
+
+### Request antiforgery token
+GET {{Hintdesk.Siftly.Api_HostAddress}}/api/auth/antiforgery
+Accept: application/json
+
+###
+
+### Sign in as the initial Admin (use a configured password)
+POST {{Hintdesk.Siftly.Api_HostAddress}}/api/auth/login
+Content-Type: application/json
+X-CSRF-TOKEN: {{csrfToken}}
+
+{
+  "email": "{{adminEmail}}",
+  "password": "replace-with-configured-password"
+}
+
+###
+
+### List owned mailboxes (User role)
+GET {{Hintdesk.Siftly.Api_HostAddress}}/api/mailboxes
+Accept: application/json
+
+###
+
+### View categories for an owned mailbox (User role)
+GET {{Hintdesk.Siftly.Api_HostAddress}}/api/dashboard/mailboxes/{{mailboxId}}/categories
+Accept: application/json
+
+###
+
+### Queue a Sync job (returns a job ID immediately)
+POST {{Hintdesk.Siftly.Api_HostAddress}}/api/mailboxes/{{mailboxId}}/sync
+X-CSRF-TOKEN: {{csrfToken}}
+
+###
+
+### Queue a Resync-all job (returns a job ID immediately)
+POST {{Hintdesk.Siftly.Api_HostAddress}}/api/mailboxes/{{mailboxId}}/resync-all
+X-CSRF-TOKEN: {{csrfToken}}
+
+###
+
+### Poll a job ID returned by mailbox creation, Sync, or Resync-all
+GET {{Hintdesk.Siftly.Api_HostAddress}}/api/sync-jobs/{{jobId}}
+Accept: application/json

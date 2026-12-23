@@ -1,0 +1,44 @@
+@if (auth.currentUser(); as user) {
+  <div class="min-h-screen bg-slate-50 text-slate-950">
+    <header class="border-b border-slate-200 bg-white">
+      <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-5 py-4 sm:px-8">
+        <a class="text-xl font-semibold tracking-tight text-slate-950" routerLink="/">siftly</a>
+        <nav aria-label="Main navigation" class="flex items-center gap-6">
+          <a class="text-sm font-medium text-teal-800" routerLink="/">Overview</a>
+          <a class="text-sm font-medium text-slate-700" routerLink="/profile/password">Change password</a>
+          @if (user.roles.includes('User')) {
+            <a class="text-sm font-medium text-slate-700" routerLink="/dashboard">Dashboard</a>
+            <a class="text-sm font-medium text-slate-700" routerLink="/mailboxes">Mailboxes</a>
+            <a class="text-sm font-medium text-slate-700" routerLink="/categories">Categories</a>
+            <a class="text-sm font-medium text-slate-700" routerLink="/settings/foundry">Foundry settings</a>
+          }
+          @if (user.roles.includes('Admin')) {
+            <a class="text-sm font-medium text-slate-700" routerLink="/admin/users">Manage users</a>
+          }
+        </nav>
+        <div class="flex items-center gap-4">
+          <span class="hidden text-sm text-slate-600 sm:inline">{{ user.displayName }}</span>
+          <button
+            class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-4 focus:ring-teal-600/15"
+            type="button"
+            (click)="signOut()"
+          >
+            Sign out
+          </button>
+        </div>
+      </div>
+    </header>
+
+    @if (logoutError) {
+      <p class="mx-auto mt-5 max-w-7xl px-5 text-sm text-rose-700 sm:px-8" role="alert">
+        {{ logoutError }}
+      </p>
+    }
+
+    <main>
+      <router-outlet />
+    </main>
+  </div>
+} @else {
+  <router-outlet />
+}

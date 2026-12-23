@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Hintdesk.Siftly.Api.Tests/Hintdesk.Siftly.Api.Tests.csproj" />
+  <Project Path="Hintdesk.Siftly.Api/Hintdesk.Siftly.Api.csproj" />
+</Solution>

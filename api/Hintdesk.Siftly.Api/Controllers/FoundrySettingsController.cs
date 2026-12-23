@@ -1,0 +1,72 @@
+using Hintdesk.Siftly.Api.Contracts;
+using Hintdesk.Siftly.Api.Data;
+using Hintdesk.Siftly.Api.Services;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace Hintdesk.Siftly.Api.Controllers;
+
+[ApiController]
+[Authorize(Roles = "User")]
+[Route("api/foundry-settings")]
+public sealed class FoundrySettingsController(
+    ApplicationDbContext database,
+    CurrentUser currentUser,
+    FoundrySecretProtector protector) : ControllerBase
+{
+    [HttpGet]
+    public async Task<ActionResult<FoundrySettingsResponse>> Get(CancellationToken cancellationToken)
+    {
+        var user = await database.Users.SingleOrDefaultAsync(
+            item => item.Id == currentUser.RequireUserId(), cancellationToken);
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        return Ok(new FoundrySettingsResponse(
+            user.FoundryEndpoint,
+            user.FoundryDeploymentName,
+            !string.IsNullOrEmpty(user.FoundryEncryptedApiKey)));
+    }
+
+    [HttpPut]
+    public async Task<ActionResult<FoundrySettingsResponse>> Update(
+        UpdateFoundrySettingsRequest request,
+        CancellationToken cancellationToken)
+    {
+        var endpoint = request.Endpoint.Trim().TrimEnd('/');
+        var deploymentName = request.DeploymentName.Trim();
+        if (!FoundryEndpoint.IsValid(endpoint) || string.IsNullOrWhiteSpace(deploymentName))
+        {
+            return BadRequest(new { error = "Enter a valid Azure Foundry HTTPS resource endpoint and deployment name." });
+        }
+
+        var user = await database.Users.SingleOrDefaultAsync(
+            item => item.Id == currentUser.RequireUserId(), cancellationToken);
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        var hasNewKey = !string.IsNullOrEmpty(request.ApiKey);
+        if ((hasNewKey && (string.IsNullOrWhiteSpace(request.ApiKey) ||
+                           request.ApiKey.Any(char.IsControl))) ||
+            (!hasNewKey && (string.IsNullOrEmpty(user.FoundryEncryptedApiKey) ||
+                            !string.Equals(user.FoundryEndpoint, endpoint, StringComparison.OrdinalIgnoreCase))))
+        {
+            return BadRequest(new { error = "Provide an API key for the Foundry endpoint." });
+        }
+
+        user.FoundryEndpoint = endpoint;
+        user.FoundryDeploymentName = deploymentName;
+        if (hasNewKey)
+        {
+            user.FoundryEncryptedApiKey = protector.Protect(request.ApiKey!);
+        }
+        await database.SaveChangesAsync(cancellationToken);
+
+        return Ok(new FoundrySettingsResponse(user.FoundryEndpoint, user.FoundryDeploymentName, true));
+    }
+}
