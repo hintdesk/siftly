@@ -95,6 +95,38 @@ public sealed class MailKitImapMailboxClient : IImapMailboxClient
         }
     }
 
+    public async Task<long> FetchAllBatchesAsync(
+        ImapConnectionSettings connection,
+        int batchSize,
+        Func<long, IReadOnlyList<ImapEmail>, CancellationToken, Task> processBatch,
+        CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
+        ArgumentNullException.ThrowIfNull(processBatch);
+        using var client = await ConnectAsync(connection, cancellationToken);
+        try
+        {
+            var inbox = client.Inbox;
+            var uidValidity = inbox.UidValidity;
+            var uids = await inbox.SearchAsync(SearchQuery.All, cancellationToken);
+            foreach (var batch in uids.OrderBy(uid => uid.Id).Chunk(batchSize))
+            {
+                var messages = await DownloadBatchAsync((IImapFolder)inbox, batch, cancellationToken);
+                await processBatch(uidValidity, messages, cancellationToken);
+            }
+            var currentUids = await inbox.SearchAsync(SearchQuery.All, cancellationToken);
+            if (inbox.UidValidity != uidValidity || !uids.ToHashSet().SetEquals(currentUids))
+            {
+                throw new InvalidOperationException("The mailbox changed during download.");
+            }
+            return uidValidity;
+        }
+        finally
+        {
+            await DisconnectAsync(client, cancellationToken);
+        }
+    }
+
     private static async Task<ImapClient> ConnectAsync(
         ImapConnectionSettings connection,
         CancellationToken cancellationToken)
@@ -157,13 +189,32 @@ public sealed class MailKitImapMailboxClient : IImapMailboxClient
         CancellationToken cancellationToken)
     {
         var messages = new List<ImapEmail>();
-        foreach (var summary in summaries.OrderBy(item => item.UniqueId.Id))
+        foreach (var batch in summaries.OrderBy(item => item.UniqueId.Id).Chunk(100))
         {
-            var message = await inbox.GetMessageAsync(summary.UniqueId, cancellationToken);
-            messages.Add(ToImapEmail(summary.UniqueId.Id, message));
+            messages.AddRange(await DownloadBatchAsync(
+                (IImapFolder)inbox, batch.Select(summary => summary.UniqueId).ToArray(), cancellationToken));
         }
 
         return messages;
+    }
+
+    private static async Task<IReadOnlyList<ImapEmail>> DownloadBatchAsync(
+        IImapFolder inbox,
+        IReadOnlyList<UniqueId> uids,
+        CancellationToken cancellationToken)
+    {
+        var messages = new List<ImapEmail>(uids.Count);
+        await inbox.GetStreamsAsync(uids.ToArray(), async (_, _, uid, stream, token) =>
+        {
+            var message = await MimeMessage.LoadAsync(stream, token);
+            messages.Add(ToImapEmail(uid.Id, message));
+        }, cancellationToken);
+        if (messages.Count != uids.Count ||
+            !messages.Select(message => message.Uid).ToHashSet().SetEquals(uids.Select(uid => uid.Id)))
+        {
+            throw new InvalidOperationException("The mailbox changed while messages were being downloaded.");
+        }
+        return messages.OrderBy(message => message.Uid).ToArray();
     }
 
     private static ImapEmail ToImapEmail(uint uid, MimeMessage message) =>

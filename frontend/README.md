@@ -22,6 +22,11 @@ and its imported data after confirmation. Deletion is blocked while a job runs.
 Sync and initial import jobs continue on the server after the tab closes,
 although their progress is no longer shown in that tab.
 
+Email bodies are encrypted using the mailbox password. After changing that
+password, unlock with the new password and run Resync all. Saved emails no
+longer present on the IMAP server are removed because their old bodies cannot
+be decrypted with the new password.
+
 ## Development server
 
 The frontend sends `/api` requests to its own origin. Start the API with its

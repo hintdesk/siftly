@@ -44,6 +44,26 @@ public static class DatabaseInitializer
                     throw new InvalidOperationException(
                         "The database does not have the mailbox-only schema. Use a new, empty dedicated database.");
                 }
+                await database.Database.ExecuteSqlRawAsync(
+                    """ALTER TABLE "Mailboxes" ADD COLUMN IF NOT EXISTS "BodyKeyVerifier" text""",
+                    cancellationToken);
+                await database.Database.ExecuteSqlRawAsync(
+                    """ALTER TABLE "EmailMessages" DROP COLUMN IF EXISTS "IsBodyEncrypted" """,
+                    cancellationToken);
+                await database.Database.ExecuteSqlRawAsync(
+                    """
+                    CREATE TABLE IF NOT EXISTS "ResyncStagedBodies" (
+                        "SyncJobId" uuid NOT NULL,
+                        "EmailMessageId" uuid NOT NULL,
+                        "EncryptedBody" text NOT NULL,
+                        CONSTRAINT "PK_ResyncStagedBodies" PRIMARY KEY ("SyncJobId", "EmailMessageId"),
+                        CONSTRAINT "FK_ResyncStagedBodies_EmailMessages_EmailMessageId"
+                            FOREIGN KEY ("EmailMessageId") REFERENCES "EmailMessages" ("Id") ON DELETE CASCADE
+                    )
+                    """, cancellationToken);
+                await database.Database.ExecuteSqlRawAsync(
+                    """CREATE INDEX IF NOT EXISTS "IX_ResyncStagedBodies_EmailMessageId" ON "ResyncStagedBodies" ("EmailMessageId")""",
+                    cancellationToken);
             }
             finally
             {

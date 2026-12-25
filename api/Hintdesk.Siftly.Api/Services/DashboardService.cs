@@ -12,6 +12,7 @@ public sealed class DashboardService(
         Guid mailboxId,
         Guid categoryId,
         int page,
+        string password,
         CancellationToken cancellationToken)
     {
         if (currentMailbox.RequireMailboxId() != mailboxId)
@@ -39,14 +40,19 @@ public sealed class DashboardService(
             .ThenByDescending(label => label.EmailMessageId)
             .Skip((page - 1) * 10)
             .Take(10)
-            .Select(label => new CategoryEmail(
+            .Select(label => new
+            {
                 label.EmailMessage.Id,
                 label.EmailMessage.Sender,
                 label.EmailMessage.Subject,
                 label.EmailMessage.ReceivedAt,
-                label.EmailMessage.TextBody))
+                label.EmailMessage.TextBody,
+            })
             .ToListAsync(cancellationToken);
-        return new CategoryEmailPage(totalCount, emails);
+        using var cipher = new EmailBodyCipher(mailboxId, password);
+        return new CategoryEmailPage(totalCount, emails.Select(email => new CategoryEmail(
+            email.Id, email.Sender, email.Subject, email.ReceivedAt,
+            cipher.Decrypt(email.Id, email.TextBody))).ToArray());
     }
 
     public async Task<MailboxCategoryDashboardResponse?> GetMailboxCategoriesAsync(

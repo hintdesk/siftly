@@ -295,5 +295,9 @@ public sealed class PublicMailboxListTests
 
         public Task<ImapFetchResult> FetchNewAsync(ImapConnectionSettings connection, MailboxCursor cursor, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
+
+        public Task<long> FetchAllBatchesAsync(ImapConnectionSettings connection, int batchSize,
+            Func<long, IReadOnlyList<ImapEmail>, CancellationToken, Task> processBatch, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
     }
 }

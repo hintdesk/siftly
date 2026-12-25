@@ -27,4 +27,10 @@ public interface IImapMailboxClient
         ImapConnectionSettings connection,
         MailboxCursor cursor,
         CancellationToken cancellationToken);
+
+    Task<long> FetchAllBatchesAsync(
+        ImapConnectionSettings connection,
+        int batchSize,
+        Func<long, IReadOnlyList<ImapEmail>, CancellationToken, Task> processBatch,
+        CancellationToken cancellationToken);
 }

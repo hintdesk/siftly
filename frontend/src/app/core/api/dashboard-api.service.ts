@@ -39,9 +39,10 @@ export class DashboardApiService {
     );
   }
 
-  getCategoryEmails(mailboxId: string, categoryId: string, page: number): Observable<CategoryEmailPage> {
-    return this.http.get<CategoryEmailPage>(
+  getCategoryEmails(mailboxId: string, categoryId: string, page: number, password: string): Observable<CategoryEmailPage> {
+    return this.http.post<CategoryEmailPage>(
       `${this.apiBaseUrl}/dashboard/mailboxes/${mailboxId}/categories/${categoryId}/emails`,
+      { password },
       { params: { page } },
     );
   }

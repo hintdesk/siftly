@@ -336,6 +336,11 @@ export class Dashboard implements OnInit, OnDestroy {
     if (!category || !this.selectedMailboxId) {
       return;
     }
+    const credentials = this.session.credentialsFor(this.selectedMailboxId);
+    if (!credentials) {
+      this.emailError.set('Unlock the mailbox to view its emails.');
+      return;
+    }
 
     this.emailRequest?.unsubscribe();
     this.emailPageNumber.set(page);
@@ -343,7 +348,7 @@ export class Dashboard implements OnInit, OnDestroy {
     this.expandedEmailIds.set(new Set());
     this.emailError.set('');
     this.loadingEmails.set(true);
-    this.emailRequest = this.dashboardApi.getCategoryEmails(this.selectedMailboxId, category.categoryId, page)
+    this.emailRequest = this.dashboardApi.getCategoryEmails(this.selectedMailboxId, category.categoryId, page, credentials.password)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {

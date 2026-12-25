@@ -81,8 +81,12 @@ public sealed class GroupClassificationTests
             var oldEmail = new EmailMessage
             {
                 MailboxId = mailbox.Id, UidValidity = 1, ImapUid = 1,
-                Sender = "sender@example.test", Subject = "subject", TextBody = "body",
+                Sender = "sender@example.test", Subject = "subject",
             };
+            using (var cipher = new EmailBodyCipher(mailbox.Id, "password"))
+            {
+                oldEmail.TextBody = cipher.Encrypt(oldEmail.Id, "body");
+            }
             oldEmail.Labels.Add(new EmailLabel { Category = categories[0], Probability = 0.94m, ModelName = "old" });
             oldEmail.Labels.Add(new EmailLabel { Category = categories[1], Probability = 0.62m, ModelName = "old" });
             database.EmailMessages.Add(oldEmail);
@@ -93,7 +97,7 @@ public sealed class GroupClassificationTests
         if (type == SyncJobType.ResyncAll)
         {
             await scope.ServiceProvider.GetRequiredService<ResyncProcessor>()
-                .ProcessAsync(job, (_, _, _) => Task.CompletedTask, CancellationToken.None);
+                .ProcessAsync(job, "password", (_, _, _) => Task.CompletedTask, CancellationToken.None);
         }
         else
         {

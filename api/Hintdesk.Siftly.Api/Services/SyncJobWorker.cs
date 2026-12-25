@@ -117,7 +117,7 @@ public sealed class SyncJobWorker(
                     job.Id,
                     failure is null ? SyncJobStatus.Succeeded : SyncJobStatus.Failed,
                     failure is null ? null :
-                        failure is EmailClassificationFailedException or FoundryConfigurationMissingException
+                        failure is EmailClassificationFailedException or FoundryConfigurationMissingException or MailboxBodyPasswordException
                             ? failure.Message
                             : "The operation failed. Check API logs for details.",
                     stoppingToken);

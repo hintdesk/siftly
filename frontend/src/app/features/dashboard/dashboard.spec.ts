@@ -54,6 +54,14 @@ describe('Dashboard', () => {
       .querySelectorAll<HTMLTableRowElement>('section[aria-labelledby="category-emails-heading"] tbody tr'));
   }
 
+  function expectEmailRequest(categoryId: string, page: number) {
+    http.match(`${apiBaseUrl}/antiforgery`).forEach((request) => request.flush({ requestToken: 'csrf' }));
+    const request = http.expectOne(emailsUrl(categoryId, page));
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual({ password: 'secret' });
+    return request;
+  }
+
   it('renders category cards grouped by category group with their share of the mailbox', () => {
     const fixture = render({
       mailboxId: 'mailbox-1', totalEmails: 4,
@@ -97,7 +105,7 @@ describe('Dashboard', () => {
 
     cards(fixture)[0].click();
     fixture.detectChanges();
-    http.expectOne(emailsUrl('category-1', 1)).flush({
+    expectEmailRequest('category-1', 1).flush({
       totalCount: 11,
       emails: [{ id: 'email-1', sender: 'sender@example.test', subject: 'Invoice',
         receivedAt: '2026-01-13T10:00:00Z', textBody: 'First email body' }],
@@ -115,7 +123,7 @@ describe('Dashboard', () => {
       .find((button) => button.textContent?.includes('Next'));
     next!.click();
     fixture.detectChanges();
-    http.expectOne(emailsUrl('category-1', 2)).flush({
+    expectEmailRequest('category-1', 2).flush({
       totalCount: 11,
       emails: [{ id: 'email-2', sender: 'other@example.test', subject: 'Earlier',
         receivedAt: '2026-01-01T10:00:00Z', textBody: 'Second email body' }],
@@ -136,10 +144,10 @@ describe('Dashboard', () => {
     });
     const [first, second] = cards(fixture);
     first.click();
-    const firstRequest = http.expectOne(emailsUrl('category-1', 1));
+    const firstRequest = expectEmailRequest('category-1', 1);
     second.click();
     expect(firstRequest.cancelled).toBe(true);
-    http.expectOne(emailsUrl('category-2', 1)).flush({ totalCount: 0, emails: [] });
+    expectEmailRequest('category-2', 1).flush({ totalCount: 0, emails: [] });
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Other emails');
     expect(fixture.nativeElement.textContent).toContain('No emails in this category');
@@ -155,13 +163,13 @@ describe('Dashboard', () => {
       categories: [{ categoryId: 'category-1', name: 'Billing', count: 1 }],
     });
     cards(fixture)[0].click();
-    http.expectOne(emailsUrl('category-1', 1)).flush({}, { status: 500, statusText: 'Server error' });
+    expectEmailRequest('category-1', 1).flush({}, { status: 500, statusText: 'Server error' });
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Unable to load category emails.');
     const retry = Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)
       .find((button) => button.textContent?.includes('Try again'));
     retry!.click();
-    http.expectOne(emailsUrl('category-1', 1)).flush({ totalCount: 0, emails: [] });
+    expectEmailRequest('category-1', 1).flush({ totalCount: 0, emails: [] });
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('No emails in this category');
   });
@@ -184,7 +192,7 @@ describe('Dashboard', () => {
         { id: 'second-long', sender: 'd@example.test', subject: 'Another long email', receivedAt: '2026-01-10T10:00:00Z', textBody: longBody },
       ],
     };
-    http.expectOne(emailsUrl('category-1', 1)).flush(response);
+    expectEmailRequest('category-1', 1).flush(response);
     fixture.detectChanges();
     const items = rows(fixture);
     const preview = items[0].querySelector('p[id]')!.textContent!;
@@ -208,7 +216,7 @@ describe('Dashboard', () => {
     toggle.click();
     fixture.detectChanges();
     fixture.componentInstance.selectCategory(category);
-    http.expectOne(emailsUrl('category-1', 1)).flush(response);
+    expectEmailRequest('category-1', 1).flush(response);
     fixture.detectChanges();
     expect(rows(fixture)[0].querySelector('p[id]')?.textContent).toBe(preview);
   });
@@ -219,7 +227,7 @@ describe('Dashboard', () => {
       categories: [{ categoryId: 'category-1', name: 'Billing', count: 1 }],
     });
     cards(fixture)[0].click();
-    http.expectOne(emailsUrl('category-1', 1)).flush({ totalCount: 0, emails: [] });
+    expectEmailRequest('category-1', 1).flush({ totalCount: 0, emails: [] });
 
     const session = TestBed.inject(MailboxSessionService);
     session.jobId.set('job-1');
@@ -231,7 +239,7 @@ describe('Dashboard', () => {
     http.expectOne(categoriesUrl).flush({ mailboxId: 'mailbox-1', totalEmails: 3,
       categories: [{ categoryId: 'category-1', name: 'Billing', count: 3 }] });
     http.expectOne(`${apiBaseUrl}/category-groups`).flush([]);
-    http.expectOne(emailsUrl('category-1', 1)).flush({ totalCount: 0, emails: [] });
+    expectEmailRequest('category-1', 1).flush({ totalCount: 0, emails: [] });
     fixture.detectChanges();
     expect(cards(fixture)[0].getAttribute('aria-label')).toBe('Billing: 3 emails, 100% of mailbox');
   });

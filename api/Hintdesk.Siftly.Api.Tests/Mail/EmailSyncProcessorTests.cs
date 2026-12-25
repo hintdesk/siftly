@@ -2,13 +2,169 @@ using Hintdesk.Siftly.Api.Data;
 using Hintdesk.Siftly.Api.Models;
 using Hintdesk.Siftly.Api.Services;
 using Hintdesk.Siftly.Api.Tests.Auth;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Hintdesk.Siftly.Api.Tests.Mail;
 
 public class EmailSyncProcessorTests
 {
+    [Fact]
+    public async Task SyncPersistsImportedEmailsInBatches()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var counter = new SaveChangesCounter();
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(connection).AddInterceptors(counter).Options;
+        await using var database = new ApplicationDbContext(options);
+        await database.Database.EnsureCreatedAsync();
+        var mailbox = new Mailbox { Name = "Mailbox", Host = "imap.example.test", Username = "user" };
+        var job = new SyncJob { Mailbox = mailbox, Type = SyncJobType.Sync };
+        database.AddRange(mailbox, job);
+        await database.SaveChangesAsync();
+        counter.Count = 0;
+        var imap = new TestImapMailboxClient
+        {
+            NewResult = new ImapFetchResult(1, Enumerable.Range(1, 250).Select(index =>
+                new ImapEmail((uint)index, $"message-{index}", "sender@example.test", "Subject",
+                    DateTimeOffset.UtcNow, $"Body {index}")).ToArray()),
+        };
+        var processor = new EmailSyncProcessor(database, imap,
+            new TestEmailClassifier((_, _, _) => Task.FromResult<IReadOnlyList<CategoryProbability>>([])),
+            NullLogger<EmailSyncProcessor>.Instance);
+
+        await processor.ProcessAsync(job, "secret", (_, _, _) => Task.CompletedTask, CancellationToken.None);
+
+        Assert.Equal(250, await database.EmailMessages.CountAsync());
+        Assert.InRange(counter.Count, 1, 5);
+    }
+
+    [Fact]
+    public async Task SyncWithChangedPasswordKeepsExistingBodiesAndRequestsResync()
+    {
+        var imap = new TestImapMailboxClient
+        {
+            NewResult = new ImapFetchResult(1,
+                [new ImapEmail(2, "new", "sender@example.test", "Subject", DateTimeOffset.UtcNow, "New body")]),
+        };
+        using var factory = new TestWebApplicationFactory(configureServices: services =>
+        {
+            services.AddSingleton<IImapMailboxClient>(imap);
+            services.AddSingleton<IEmailClassifier>(new TestEmailClassifier(
+                (_, _, _) => Task.FromResult<IReadOnlyList<CategoryProbability>>([])));
+        });
+        await factory.InitializeDatabaseAsync();
+        var mailbox = await factory.CreateMailboxAsync("owner@example.test");
+        using var scope = factory.Services.CreateScope();
+        var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var trackedMailbox = await database.Mailboxes.SingleAsync(item => item.Id == mailbox.Id);
+        var existing = new EmailMessage { MailboxId = mailbox.Id, UidValidity = 1, ImapUid = 1 };
+        using (var cipher = new EmailBodyCipher(mailbox.Id, "old-password"))
+        {
+            trackedMailbox.BodyKeyVerifier = cipher.CreateVerifier();
+            existing.TextBody = cipher.Encrypt(existing.Id, "Existing body");
+        }
+        database.EmailMessages.Add(existing);
+        await database.SaveChangesAsync();
+        var jobId = await scope.ServiceProvider.GetRequiredService<IJobQueue>().EnqueueAsync(
+            mailbox.Id, "new-password", SyncJobType.Sync, CancellationToken.None);
+        var job = await database.SyncJobs.SingleAsync(item => item.Id == jobId);
+
+        var error = await Assert.ThrowsAsync<MailboxBodyPasswordException>(() =>
+            scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>()
+                .ProcessAsync(job, "new-password", (_, _, _) => Task.CompletedTask, CancellationToken.None));
+
+        Assert.Contains("Resync-all", error.Message);
+        database.ChangeTracker.Clear();
+        Assert.Single(await database.EmailMessages.ToArrayAsync());
+        using var oldCipher = new EmailBodyCipher(mailbox.Id, "old-password");
+        var saved = await database.EmailMessages.SingleAsync();
+        Assert.Equal("Existing body", oldCipher.Decrypt(saved.Id, saved.TextBody));
+    }
+
+    [Fact]
+    public async Task InitialImportDoesNotPersistPlaintextEmailBody()
+    {
+        using var factory = new TestWebApplicationFactory(configureServices: services =>
+        {
+            services.AddSingleton<IImapMailboxClient>(new TestImapMailboxClient
+            {
+                LatestResult = new ImapFetchResult(3,
+                    [new ImapEmail(1, "message-1", "sender@example.test", "Subject",
+                        DateTimeOffset.UtcNow, "Private body")]),
+            });
+            services.AddSingleton<IEmailClassifier>(new TestEmailClassifier(
+                (_, _, _) => Task.FromResult<IReadOnlyList<CategoryProbability>>([])));
+        });
+        await factory.InitializeDatabaseAsync();
+        var mailbox = await factory.CreateMailboxAsync("owner@example.test");
+        using var scope = factory.Services.CreateScope();
+        var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var jobId = await scope.ServiceProvider.GetRequiredService<IJobQueue>().EnqueueAsync(
+            mailbox.Id, "app-secret", SyncJobType.InitialImport, CancellationToken.None);
+        var job = await database.SyncJobs.SingleAsync(item => item.Id == jobId);
+
+        await scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>()
+            .ProcessAsync(job, "app-secret", (_, _, _) => Task.CompletedTask, CancellationToken.None);
+
+        database.ChangeTracker.Clear();
+        var email = await database.EmailMessages.SingleAsync();
+        Assert.DoesNotContain("Private body", email.TextBody);
+        using var cipher = new EmailBodyCipher(mailbox.Id, "app-secret");
+        Assert.Equal("Private body", cipher.Decrypt(email.Id, email.TextBody));
+    }
+
+    [Fact]
+    public async Task SyncClassifiesStoredEncryptedBody()
+    {
+        string? classifiedBody = null;
+        using var factory = new TestWebApplicationFactory(configureServices: services =>
+        {
+            services.AddSingleton<IImapMailboxClient>(new TestImapMailboxClient
+            {
+                NewResult = new ImapFetchResult(3,
+                    [new ImapEmail(1, "message-1", "sender@example.test", "Subject",
+                        DateTimeOffset.UtcNow, "Private body")]),
+            });
+            services.AddSingleton<IEmailClassifier>(new TestEmailClassifier((email, _, _) =>
+            {
+                classifiedBody = email.TextBody;
+                return Task.FromResult<IReadOnlyList<CategoryProbability>>([]);
+            }));
+        });
+        await factory.InitializeDatabaseAsync();
+        var mailbox = await factory.CreateMailboxAsync("owner@example.test");
+        await CreateMailboxWithCategoryAsync(factory, mailbox.Id);
+        using var scope = factory.Services.CreateScope();
+        var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var existing = new EmailMessage
+        {
+            MailboxId = mailbox.Id, UidValidity = 3, ImapUid = 1, MessageId = "message-1",
+            Sender = "sender@example.test", Subject = "Subject",
+        };
+        using (var cipher = new EmailBodyCipher(mailbox.Id, "app-secret"))
+        {
+            existing.TextBody = cipher.Encrypt(existing.Id, "Private body");
+        }
+        database.EmailMessages.Add(existing);
+        await database.SaveChangesAsync();
+        var jobId = await scope.ServiceProvider.GetRequiredService<IJobQueue>().EnqueueAsync(
+            mailbox.Id, "app-secret", SyncJobType.Sync, CancellationToken.None);
+        var job = await database.SyncJobs.SingleAsync(item => item.Id == jobId);
+
+        await scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>()
+            .ProcessAsync(job, "app-secret", (_, _, _) => Task.CompletedTask, CancellationToken.None);
+
+        database.ChangeTracker.Clear();
+        var email = await database.EmailMessages.SingleAsync();
+        Assert.DoesNotContain("Private body", email.TextBody);
+        Assert.Equal("Private body", classifiedBody);
+    }
+
     [Fact]
     public async Task SyncClassifiesEmailsInBatchesOfOneHundred()
     {
@@ -68,7 +224,7 @@ public class EmailSyncProcessorTests
         var mailboxId = await CreateMailboxWithCategoryAsync(factory, owner.Id);
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        database.EmailMessages.Add(new EmailMessage
+        var existing = new EmailMessage
         {
             MailboxId = mailboxId,
             UidValidity = 3,
@@ -77,9 +233,13 @@ public class EmailSyncProcessorTests
             Sender = "sender@example.test",
             Subject = "Existing",
             ReceivedAt = receivedAt,
-            TextBody = "Body",
             ClassificationStatus = EmailClassificationStatus.Unclassified,
-        });
+        };
+        using (var cipher = new EmailBodyCipher(mailboxId, "app-secret"))
+        {
+            existing.TextBody = cipher.Encrypt(existing.Id, "Body");
+        }
+        database.EmailMessages.Add(existing);
         await database.SaveChangesAsync();
         var jobId = await scope.ServiceProvider.GetRequiredService<IJobQueue>().EnqueueAsync(
             mailboxId, "app-secret", SyncJobType.Sync, CancellationToken.None);
@@ -137,6 +297,39 @@ public class EmailSyncProcessorTests
 
         Assert.Equal([0], progressAtBatchStart);
         Assert.Equal(2, progress[^1]);
+    }
+
+    [Fact]
+    public async Task SyncReportsCompleteWhenMessagesShareAnId()
+    {
+        var fakeImap = new TestImapMailboxClient
+        {
+            NewResult = new ImapFetchResult(3, Enumerable.Range(1, 2).Select(index =>
+                new ImapEmail((uint)index, "same-id", "sender@example.test", "Subject",
+                    DateTimeOffset.UtcNow, "Body")).ToArray()),
+        };
+        var classifier = new RecordingBatchEmailClassifier();
+        using var factory = new TestWebApplicationFactory(configureServices: services =>
+        {
+            services.AddSingleton<IImapMailboxClient>(fakeImap);
+            services.AddSingleton<IEmailClassifier>(classifier);
+        });
+        await factory.InitializeDatabaseAsync();
+        var mailbox = await factory.CreateMailboxAsync("owner@example.test");
+        await CreateMailboxWithCategoryAsync(factory, mailbox.Id);
+        using var scope = factory.Services.CreateScope();
+        var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var jobId = await scope.ServiceProvider.GetRequiredService<IJobQueue>().EnqueueAsync(
+            mailbox.Id, "secret", SyncJobType.Sync, CancellationToken.None);
+        var job = await database.SyncJobs.SingleAsync(item => item.Id == jobId);
+        var progress = new List<int>();
+
+        await scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>().ProcessAsync(
+            job, "secret", (count, _, _) => { progress.Add(count); return Task.CompletedTask; }, CancellationToken.None);
+
+        Assert.Equal(2, progress[^1]);
+        Assert.Single(await database.EmailMessages.ToArrayAsync());
+        Assert.Equal([1], classifier.BatchSizes);
     }
 
     [Fact]
@@ -304,5 +497,18 @@ public class EmailSyncProcessorTests
             IReadOnlyList<Category> categories,
             CancellationToken cancellationToken) =>
             throw new InvalidOperationException("Sync must use batch classification.");
+    }
+
+    private sealed class SaveChangesCounter : SaveChangesInterceptor
+    {
+        public int Count { get; set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            Count++;
+            return base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
     }
 }

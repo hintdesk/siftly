@@ -10,6 +10,7 @@ public sealed class Mailbox
     public string? FoundryEndpoint { get; set; }
     public string? FoundryDeploymentName { get; set; }
     public string? FoundryEncryptedApiKey { get; set; }
+    public string? BodyKeyVerifier { get; set; }
     public long? LastUidValidity { get; set; }
     public uint? LastSyncedUid { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;

@@ -55,11 +55,16 @@ public sealed class ClassificationDebugLoggingTests
         database.MailboxGroupAssignments.Add(new MailboxGroupAssignment { MailboxId = mailbox.Id, CategoryGroup = group });
         if (jobType == SyncJobType.ResyncAll)
         {
-            database.EmailMessages.Add(new EmailMessage
+            var email = new EmailMessage
             {
                 MailboxId = mailbox.Id, UidValidity = 1, ImapUid = 1,
-                Sender = sender, Subject = "private-subject", TextBody = body,
-            });
+                Sender = sender, Subject = "private-subject",
+            };
+            using (var cipher = new EmailBodyCipher(mailbox.Id, password))
+            {
+                email.TextBody = cipher.Encrypt(email.Id, body);
+            }
+            database.EmailMessages.Add(email);
         }
         var job = new SyncJob { MailboxId = mailbox.Id, Type = jobType, Status = SyncJobStatus.Running };
         database.SyncJobs.Add(job);
@@ -73,7 +78,7 @@ public sealed class ClassificationDebugLoggingTests
         else
         {
             await scope.ServiceProvider.GetRequiredService<ResyncProcessor>()
-                .ProcessAsync(job, (_, _, _) => Task.CompletedTask, CancellationToken.None);
+                .ProcessAsync(job, password, (_, _, _) => Task.CompletedTask, CancellationToken.None);
         }
 
         var emailId = await database.EmailMessages.Select(email => email.Id).SingleAsync();

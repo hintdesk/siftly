@@ -14,6 +14,7 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
     public DbSet<EmailLabel> EmailLabels => Set<EmailLabel>();
     public DbSet<SyncJob> SyncJobs => Set<SyncJob>();
     public DbSet<ResyncStagedLabel> ResyncStagedLabels => Set<ResyncStagedLabel>();
+    public DbSet<ResyncStagedBody> ResyncStagedBodies => Set<ResyncStagedBody>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -107,6 +108,16 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             entity.HasKey(x => new { x.SyncJobId, x.EmailMessageId, x.CategoryId });
             entity.Property(x => x.Probability).HasPrecision(9, 8);
             entity.Property(x => x.ModelName).HasMaxLength(120).IsRequired();
+            entity.HasOne(x => x.EmailMessage)
+                .WithMany()
+                .HasForeignKey(x => x.EmailMessageId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<ResyncStagedBody>(entity =>
+        {
+            entity.HasKey(x => new { x.SyncJobId, x.EmailMessageId });
+            entity.Property(x => x.EncryptedBody).IsRequired();
             entity.HasOne(x => x.EmailMessage)
                 .WithMany()
                 .HasForeignKey(x => x.EmailMessageId)

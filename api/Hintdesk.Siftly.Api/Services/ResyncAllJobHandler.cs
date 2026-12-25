@@ -11,5 +11,5 @@ public sealed class ResyncAllJobHandler(ResyncProcessor processor) : ISyncJobHan
         string password,
         Func<int, int?, CancellationToken, Task> reportProgress,
         CancellationToken cancellationToken) =>
-        processor.ProcessAsync(job, reportProgress, cancellationToken);
+        processor.ProcessAsync(job, password, reportProgress, cancellationToken);
 }

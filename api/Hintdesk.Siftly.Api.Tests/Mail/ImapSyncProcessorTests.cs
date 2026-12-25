@@ -60,7 +60,7 @@ public class ImapSyncProcessorTests
         var mailboxId = await CreateMailboxAsync(factory, owner.Id, lastUidValidity: 11, lastSyncedUid: 15);
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        database.EmailMessages.Add(new EmailMessage
+        var existing = new EmailMessage
         {
             MailboxId = mailboxId,
             UidValidity = 11,
@@ -69,8 +69,12 @@ public class ImapSyncProcessorTests
             Sender = "sender@example.test",
             Subject = "Existing",
             ReceivedAt = DateTimeOffset.UtcNow,
-            TextBody = "Existing body",
-        });
+        };
+        using (var cipher = new EmailBodyCipher(mailboxId, "app-secret"))
+        {
+            existing.TextBody = cipher.Encrypt(existing.Id, "Existing body");
+        }
+        database.EmailMessages.Add(existing);
         await database.SaveChangesAsync();
         var queue = scope.ServiceProvider.GetRequiredService<IJobQueue>();
         var jobId = await queue.EnqueueAsync(

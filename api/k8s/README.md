@@ -20,10 +20,12 @@ does not download the application from Git.
    for your cluster. `ingress.tls: true` expects a TLS Secret named
    `<hostname>-tls` in the release namespace. Route only trusted HTTPS
    traffic to the backend; the application uses a Secure antiforgery cookie.
-3. Create a **new, empty, dedicated** PostgreSQL database. The application
-   initializes its schema at startup; it does not migrate an old database.
-   The database account needs permission to create tables and indexes. Startup
-   uses a PostgreSQL advisory lock so multiple replicas can initialize safely.
+3. Use a dedicated PostgreSQL database. The application initializes a new
+   database and upgrades the existing mailbox-only schema at startup; older
+   incompatible schemas still require a new, empty database. The database
+   account needs permission to create and alter tables and create indexes.
+   Startup uses a PostgreSQL advisory lock so replicas initialize safely.
+   The obsolete `EmailMessages.IsBodyEncrypted` column is removed at startup.
 4. Create a namespace and a Kubernetes Secret named `siftly-api-secrets` in it
    using your approved secret manager. The Secret must contain
    `ConnectionStrings__DefaultConnection` for that database. Do not put
@@ -59,6 +61,22 @@ keep their password only in the memory of the pod that accepted them and
 continue after the browser tab closes. If that pod stops, its unfinished
 jobs are marked failed after their leases expire; unlock the mailbox again
 and retry. Running leases are renewed independently of progress updates.
+
+Email bodies are encrypted at rest using a key derived from the mailbox
+password. Sync encrypts messages before saving them. Plaintext email bodies
+from older versions are not supported.
+Existing backups, PostgreSQL write-ahead logs and old database page versions
+may still contain plaintext; this upgrade does not securely erase them.
+Protect those copies separately. Email headers, metadata and
+classification labels are not encrypted. Classification sends decrypted bodies
+to the configured Foundry service.
+
+After an IMAP password change, unlock with the new password and run Resync all.
+It downloads saved messages again in batches, encrypts them with the new
+password and removes saved messages no longer present on the server. If
+download or classification fails, existing messages and labels are retained.
+If messages cannot be matched safely after an IMAP UID validity change, the
+job fails instead of deleting ambiguous messages.
 
 Mailbox unlock attempts are limited per API process and source address.
 For multiple replicas, enforce a shared rate limit at a trusted ingress as
