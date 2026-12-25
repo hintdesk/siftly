@@ -1,3 +1,78 @@
-/* You can add global styles to this file, and also import other style files */
-
 @import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Inter', 'Segoe UI Variable', 'Segoe UI', ui-sans-serif, system-ui, sans-serif;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    @apply bg-slate-50 text-slate-900;
+  }
+}
+
+@utility btn {
+  @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition
+  focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500
+  disabled:cursor-not-allowed disabled:opacity-50;
+}
+
+@utility btn-primary {
+  @apply btn bg-indigo-600 text-white shadow-sm hover:bg-indigo-500;
+}
+
+@utility btn-secondary {
+  @apply btn border border-slate-200 bg-white text-slate-700 shadow-sm hover:bg-slate-50;
+}
+
+@utility btn-ghost {
+  @apply btn text-slate-600 hover:bg-slate-100 hover:text-slate-900;
+}
+
+@utility btn-danger {
+  @apply btn bg-rose-600 text-white shadow-sm hover:bg-rose-500;
+}
+
+@utility btn-danger-outline {
+  @apply btn border border-rose-200 bg-white text-rose-600 hover:bg-rose-50;
+}
+
+@utility btn-icon {
+  @apply inline-flex size-9 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100
+  hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-indigo-500 disabled:opacity-50;
+}
+
+@utility field-label {
+  @apply mb-1.5 block text-sm font-medium text-slate-700;
+}
+
+@utility field-input {
+  @apply block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs
+  placeholder:text-slate-400 transition focus:border-indigo-500 focus:outline-none focus:ring-4
+  focus:ring-indigo-500/10 disabled:bg-slate-50;
+}
+
+@utility field-hint {
+  @apply mt-1.5 text-xs text-slate-500;
+}
+
+@utility card {
+  @apply rounded-2xl border border-slate-200/80 bg-white shadow-sm;
+}
+
+@utility alert-error {
+  @apply flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700;
+}
+
+@utility alert-success {
+  @apply flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800;
+}
+
+@utility menu-item {
+  @apply flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-slate-700 transition
+  hover:bg-slate-100 hover:text-slate-900 focus-visible:bg-slate-100 focus-visible:outline-none
+  disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent;
+}

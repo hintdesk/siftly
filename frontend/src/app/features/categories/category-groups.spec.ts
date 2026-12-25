@@ -1,6 +1,7 @@
 import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { provideHttpClientTesting, HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -30,11 +31,11 @@ describe('CategoryGroups', () => {
 
   it('creates an owned group and adds a category to it', async () => {
     const harness = await RouterTestingHarness.create();
-    await harness.navigateByUrl('/categories');
+    await harness.navigateByUrl('/settings/categories');
     http.expectOne(`${apiBaseUrl}/category-groups`).flush([]);
     harness.detectChanges();
 
-    const component = harness.routeDebugElement?.componentInstance as CategoryGroups;
+    const component = harness.fixture.debugElement.query(By.directive(CategoryGroups)).componentInstance as CategoryGroups;
     component.groupName = 'Operations';
     component.createGroup();
     http.expectOne(`${apiBaseUrl}/antiforgery`).flush({ requestToken: 'csrf-token' });
@@ -129,5 +130,32 @@ describe('CategoryGroups', () => {
       .flush(null, { status: 204, statusText: 'No Content' });
     harness.detectChanges();
     expect(harness.routeNativeElement?.textContent).toContain('Create a category group to get started.');
+  });
+
+  it('toggles whether a group is used to classify the unlocked mailbox', async () => {
+    const harness = await RouterTestingHarness.create();
+    await harness.navigateByUrl('/settings/categories');
+    http.expectOne(`${apiBaseUrl}/category-groups`).flush([
+      { id: 'group-1', name: 'School', createdAt: '', categories: [], mailboxIds: ['mailbox-1'] },
+    ]);
+    harness.detectChanges();
+    const toggle = () => harness.routeNativeElement!.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle().getAttribute('aria-checked')).toBe('true');
+
+    toggle().click();
+    http.expectOne(`${apiBaseUrl}/antiforgery`).flush({ requestToken: 'csrf-token' });
+    const remove = http.expectOne(`${apiBaseUrl}/category-groups/group-1/mailboxes/mailbox-1`);
+    expect(remove.request.method).toBe('DELETE');
+    remove.flush(null, { status: 204, statusText: 'No Content' });
+    harness.detectChanges();
+    expect(toggle().getAttribute('aria-checked')).toBe('false');
+
+    toggle().click();
+    const assign = http.expectOne(`${apiBaseUrl}/category-groups/group-1/mailboxes/mailbox-1`);
+    expect(assign.request.method).toBe('POST');
+    assign.flush(null, { status: 204, statusText: 'No Content' });
+    harness.detectChanges();
+    expect(toggle().getAttribute('aria-checked')).toBe('true');
+    expect(harness.routeNativeElement!.textContent).toContain('Run Resync all');
   });
 });

@@ -1,18 +1,28 @@
 import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { provideHttpClientTesting, HttpTestingController } from '@angular/common/http/testing';
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { API_BASE_URL, apiInterceptor } from '../../core/api/api.config';
+import { MailboxCategoryDashboard } from '../../core/api/dashboard-api.service';
+import { SyncJobStatus } from '../../core/api/jobs-api.service';
 import { MailboxSessionService } from '../../core/auth/mailbox-session.service';
+import { MailboxJobsService } from '../../core/jobs/mailbox-jobs.service';
 import { Dashboard } from './dashboard';
 
 describe('Dashboard', () => {
   const apiBaseUrl = 'https://localhost:7041/api';
+  const mailbox = { id: 'mailbox-1', name: 'Work', host: 'imap.example.test', port: 993,
+    username: 'work@example.test', categoryGroupIds: [] };
+  const categoriesUrl = `${apiBaseUrl}/dashboard/mailboxes/mailbox-1/categories`;
+  const emailsUrl = (categoryId: string, page: number) =>
+    `${apiBaseUrl}/dashboard/mailboxes/mailbox-1/categories/${categoryId}/emails?page=${page}`;
   let http: HttpTestingController;
 
   beforeEach(() => {
     TestBed.configureTestingModule({
       providers: [
+        provideRouter([]),
         provideHttpClient(withInterceptors([apiInterceptor])),
         provideHttpClientTesting(),
         { provide: API_BASE_URL, useValue: apiBaseUrl },
@@ -24,124 +34,88 @@ describe('Dashboard', () => {
 
   afterEach(() => http.verify());
 
-  it('automatically renders the unlocked mailbox category counts', () => {
+  function render(dashboard: MailboxCategoryDashboard, groups: unknown[] = []): ComponentFixture<Dashboard> {
     const fixture = TestBed.createComponent(Dashboard);
     fixture.detectChanges();
-    http.expectOne(`${apiBaseUrl}/mailboxes/mailbox-1`).flush(
-      {
-        id: 'mailbox-1',
-        name: 'Work',
-        host: 'imap.example.test',
-        port: 993,
-        username: 'work@example.test',
-        categoryGroupIds: [],
-      },
-    );
+    http.expectOne(`${apiBaseUrl}/mailboxes/mailbox-1`).flush(mailbox);
+    http.expectOne(categoriesUrl).flush(dashboard);
+    http.expectOne(`${apiBaseUrl}/category-groups`).flush(groups);
     fixture.detectChanges();
+    return fixture;
+  }
 
-    http.expectNone(`${apiBaseUrl}/dashboard/mailboxes/mailbox-2/categories`);
+  function cards(fixture: ComponentFixture<Dashboard>): HTMLButtonElement[] {
+    return Array.from((fixture.nativeElement as HTMLElement)
+      .querySelectorAll<HTMLButtonElement>('[aria-label="Category email counts"] li button'));
+  }
 
-    const request = http.expectOne(`${apiBaseUrl}/dashboard/mailboxes/mailbox-1/categories`);
-    expect(request.request.method).toBe('GET');
-    request.flush({
-      mailboxId: 'mailbox-1',
-      totalEmails: 2,
+  function rows(fixture: ComponentFixture<Dashboard>): HTMLTableRowElement[] {
+    return Array.from((fixture.nativeElement as HTMLElement)
+      .querySelectorAll<HTMLTableRowElement>('section[aria-labelledby="category-emails-heading"] tbody tr'));
+  }
+
+  it('renders category cards grouped by category group with their share of the mailbox', () => {
+    const fixture = render({
+      mailboxId: 'mailbox-1', totalEmails: 4,
       categories: [
         { categoryId: 'category-1', name: 'Billing', count: 2 },
         { categoryId: 'category-2', name: 'Technical', count: 1 },
+        { categoryId: 'category-3', name: 'Loose', count: 1 },
       ],
-    });
-    fixture.detectChanges();
+    }, [{ id: 'group-1', name: 'Support', createdAt: '', mailboxIds: ['mailbox-1'], categories: [
+      { id: 'category-2', name: 'Technical', description: null },
+      { id: 'category-1', name: 'Billing', description: null },
+    ] }]);
 
-    expect(fixture.nativeElement.textContent).toContain('Work');
-    expect(fixture.nativeElement.textContent).toContain('Billing');
-    expect(fixture.nativeElement.textContent).toContain('Technical');
-    expect(fixture.nativeElement.textContent).toContain('2');
-    expect(fixture.nativeElement.textContent).toContain('1');
-    expect(fixture.nativeElement.textContent).toContain('2 emails');
-    const categories = Array.from(
-      (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLLIElement>(
-        'ul[aria-label="Category email counts"] li',
-      ),
-    );
-    expect(categories).toHaveLength(2);
-    expect(categories[0].textContent).toContain('Billing');
-    expect(categories[0].textContent).toContain('2 emails');
-    expect(categories[1].textContent).toContain('Technical');
-    expect(categories[1].textContent).toContain('1 email');
-    expect(
-      categories[0].querySelector<HTMLElement>('div[aria-hidden="true"] > div')?.style.width,
-    ).toBe('100%');
-    expect(
-      categories[1].querySelector<HTMLElement>('div[aria-hidden="true"] > div')?.style.width,
-    ).toBe('50%');
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Work');
+    expect(text).toContain('Support');
+    expect(text).toContain('Other categories');
+    const items = cards(fixture);
+    expect(items.map((card) => card.getAttribute('data-category-id')))
+      .toEqual(['category-1', 'category-2', 'category-3']);
+    expect(items[0].getAttribute('aria-label')).toBe('Billing: 2 emails, 50% of mailbox');
+    expect(items[1].getAttribute('aria-label')).toBe('Technical: 1 email, 25% of mailbox');
+    expect(items[0].querySelector<HTMLElement>('[aria-hidden="true"] > span')?.style.width).toBe('50%');
   });
 
-  it('shows an empty state when the selected mailbox has no emails or labels', () => {
-    const fixture = TestBed.createComponent(Dashboard);
-    fixture.detectChanges();
-    http.expectOne(`${apiBaseUrl}/mailboxes/mailbox-1`).flush(
-      {
-        id: 'mailbox-1',
-        name: 'Work',
-        host: 'imap.example.test',
-        port: 993,
-        username: 'work@example.test',
-        categoryGroupIds: [],
-      },
-    );
-    fixture.detectChanges();
-
-    http.expectOne(`${apiBaseUrl}/dashboard/mailboxes/mailbox-1/categories`).flush({
-      mailboxId: 'mailbox-1',
-      totalEmails: 0,
+  it('shows an empty state when the mailbox has no labelled emails', () => {
+    const fixture = render({
+      mailboxId: 'mailbox-1', totalEmails: 0,
       categories: [{ categoryId: 'category-1', name: 'Billing', count: 0 }],
     });
-    fixture.detectChanges();
 
     expect(fixture.nativeElement.textContent).toContain('No classified emails yet.');
-    expect(fixture.nativeElement.textContent).not.toContain('Category counts');
+    expect(cards(fixture)).toHaveLength(0);
   });
 
-  it('shows the selected category emails and loads the next page', () => {
-    const fixture = TestBed.createComponent(Dashboard);
-    fixture.detectChanges();
-    http.expectOne(`${apiBaseUrl}/mailboxes/mailbox-1`).flush(
-      { id: 'mailbox-1', name: 'Work', host: 'imap.example.test', port: 993,
-        username: 'work@example.test', categoryGroupIds: [] },
-    );
-    fixture.detectChanges();
-    http.expectOne(`${apiBaseUrl}/dashboard/mailboxes/mailbox-1/categories`).flush({
+  it('shows the selected category emails in a table and loads the next page', () => {
+    const fixture = render({
       mailboxId: 'mailbox-1', totalEmails: 11,
       categories: [{ categoryId: 'category-1', name: 'Billing', count: 11 }],
     });
-    fixture.detectChanges();
 
-    const category = Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)
-      .find((button) => button.textContent?.includes('Billing'));
-    expect(category).toBeDefined();
-    category!.click();
+    cards(fixture)[0].click();
     fixture.detectChanges();
-    http.expectOne(`${apiBaseUrl}/dashboard/mailboxes/mailbox-1/categories/category-1/emails?page=1`).flush({
+    http.expectOne(emailsUrl('category-1', 1)).flush({
       totalCount: 11,
       emails: [{ id: 'email-1', sender: 'sender@example.test', subject: 'Invoice',
         receivedAt: '2026-01-13T10:00:00Z', textBody: 'First email body' }],
     });
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('sender@example.test');
-    expect(fixture.nativeElement.textContent).toContain('Invoice');
-    expect(fixture.nativeElement.textContent).toContain('First email body');
-    expect(fixture.nativeElement.querySelector('time')?.getAttribute('datetime'))
-      .toBe('2026-01-13T10:00:00Z');
-    expect(fixture.nativeElement.querySelector('time')?.textContent?.trim()).toBeTruthy();
+    const [row] = rows(fixture);
+    expect(row.textContent).toContain('sender@example.test');
+    expect(row.textContent).toContain('Invoice');
+    expect(row.textContent).toContain('First email body');
+    expect(row.querySelector('time')?.getAttribute('datetime')).toBe('2026-01-13T10:00:00Z');
+    expect(row.querySelector('time')?.textContent?.trim()).toBeTruthy();
     expect(fixture.nativeElement.textContent).toContain('Page 1 of 2');
 
     const next = Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)
       .find((button) => button.textContent?.includes('Next'));
-    expect(next).toBeDefined();
     next!.click();
     fixture.detectChanges();
-    http.expectOne(`${apiBaseUrl}/dashboard/mailboxes/mailbox-1/categories/category-1/emails?page=2`).flush({
+    http.expectOne(emailsUrl('category-1', 2)).flush({
       totalCount: 11,
       emails: [{ id: 'email-2', sender: 'other@example.test', subject: 'Earlier',
         receivedAt: '2026-01-01T10:00:00Z', textBody: 'Second email body' }],
@@ -153,29 +127,19 @@ describe('Dashboard', () => {
   });
 
   it('cancels the previous category request and shows an empty category', () => {
-    const fixture = TestBed.createComponent(Dashboard);
-    fixture.detectChanges();
-    http.expectOne(`${apiBaseUrl}/mailboxes/mailbox-1`).flush(
-      { id: 'mailbox-1', name: 'Work', host: 'imap.example.test', port: 993,
-        username: 'work@example.test', categoryGroupIds: [] },
-    );
-    fixture.detectChanges();
-    http.expectOne(`${apiBaseUrl}/dashboard/mailboxes/mailbox-1/categories`).flush({
+    const fixture = render({
       mailboxId: 'mailbox-1', totalEmails: 1,
       categories: [
         { categoryId: 'category-1', name: 'Billing', count: 1 },
         { categoryId: 'category-2', name: 'Other', count: 0 },
       ],
     });
-    fixture.detectChanges();
-    const buttons = (fixture.nativeElement as HTMLElement)
-      .querySelectorAll<HTMLButtonElement>('ul[aria-label="Category email counts"] button');
-    buttons[0].click();
-    const first = http.expectOne(`${apiBaseUrl}/dashboard/mailboxes/mailbox-1/categories/category-1/emails?page=1`);
-    buttons[1].click();
-    expect(first.cancelled).toBe(true);
-    http.expectOne(`${apiBaseUrl}/dashboard/mailboxes/mailbox-1/categories/category-2/emails?page=1`)
-      .flush({ totalCount: 0, emails: [] });
+    const [first, second] = cards(fixture);
+    first.click();
+    const firstRequest = http.expectOne(emailsUrl('category-1', 1));
+    second.click();
+    expect(firstRequest.cancelled).toBe(true);
+    http.expectOne(emailsUrl('category-2', 1)).flush({ totalCount: 0, emails: [] });
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Other emails');
     expect(fixture.nativeElement.textContent).toContain('No emails in this category');
@@ -186,38 +150,24 @@ describe('Dashboard', () => {
   });
 
   it('surfaces an email loading error and allows retrying', () => {
-    const fixture = TestBed.createComponent(Dashboard);
-    fixture.detectChanges();
-    http.expectOne(`${apiBaseUrl}/mailboxes/mailbox-1`).flush(
-      { id: 'mailbox-1', name: 'Work', host: 'imap.example.test', port: 993,
-        username: 'work@example.test', categoryGroupIds: [] },
-    );
-    http.expectOne(`${apiBaseUrl}/dashboard/mailboxes/mailbox-1/categories`).flush({
+    const fixture = render({
       mailboxId: 'mailbox-1', totalEmails: 1,
       categories: [{ categoryId: 'category-1', name: 'Billing', count: 1 }],
     });
-    fixture.detectChanges();
-    (fixture.nativeElement.querySelector('ul[aria-label="Category email counts"] button') as HTMLButtonElement).click();
-    const url = `${apiBaseUrl}/dashboard/mailboxes/mailbox-1/categories/category-1/emails?page=1`;
-    http.expectOne(url).flush({}, { status: 500, statusText: 'Server error' });
+    cards(fixture)[0].click();
+    http.expectOne(emailsUrl('category-1', 1)).flush({}, { status: 500, statusText: 'Server error' });
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Unable to load category emails.');
     const retry = Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)
       .find((button) => button.textContent?.includes('Try again'));
     retry!.click();
-    http.expectOne(url).flush({ totalCount: 0, emails: [] });
+    http.expectOne(emailsUrl('category-1', 1)).flush({ totalCount: 0, emails: [] });
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('No emails in this category');
   });
 
   it('limits previews to 200 characters and expands each email independently', () => {
-    const fixture = TestBed.createComponent(Dashboard);
-    fixture.detectChanges();
-    http.expectOne(`${apiBaseUrl}/mailboxes/mailbox-1`).flush(
-      { id: 'mailbox-1', name: 'Work', host: 'imap.example.test', port: 993,
-        username: 'work@example.test', categoryGroupIds: [] },
-    );
-    http.expectOne(`${apiBaseUrl}/dashboard/mailboxes/mailbox-1/categories`).flush({
+    const fixture = render({
       mailboxId: 'mailbox-1', totalEmails: 4,
       categories: [{ categoryId: 'category-1', name: 'Billing', count: 4 }],
     });
@@ -234,16 +184,13 @@ describe('Dashboard', () => {
         { id: 'second-long', sender: 'd@example.test', subject: 'Another long email', receivedAt: '2026-01-10T10:00:00Z', textBody: longBody },
       ],
     };
-    const url = `${apiBaseUrl}/dashboard/mailboxes/mailbox-1/categories/category-1/emails?page=1`;
-    http.expectOne(url).flush(response);
+    http.expectOne(emailsUrl('category-1', 1)).flush(response);
     fixture.detectChanges();
-    const items = (fixture.nativeElement as HTMLElement)
-      .querySelectorAll<HTMLLIElement>('section[aria-labelledby="category-emails-heading"] ul > li');
+    const items = rows(fixture);
     const preview = items[0].querySelector('p[id]')!.textContent!;
     expect(Array.from(preview)).toHaveLength(200);
     expect(preview).toBe(`${'a'.repeat(197)}\n😀…`);
     expect(items[1].querySelector('p[id]')?.textContent).toBe(exactBody);
-    expect(items[1].querySelector('button')).toBeNull();
     expect(items[2].textContent).toContain('Short body');
     expect(items[2].querySelector('button')).toBeNull();
 
@@ -261,10 +208,31 @@ describe('Dashboard', () => {
     toggle.click();
     fixture.detectChanges();
     fixture.componentInstance.selectCategory(category);
-    http.expectOne(url).flush(response);
+    http.expectOne(emailsUrl('category-1', 1)).flush(response);
     fixture.detectChanges();
-    const firstItem = (fixture.nativeElement as HTMLElement)
-      .querySelector<HTMLLIElement>('section[aria-labelledby="category-emails-heading"] ul > li')!;
-    expect(firstItem.querySelector('p[id]')?.textContent).toBe(preview);
+    expect(rows(fixture)[0].querySelector('p[id]')?.textContent).toBe(preview);
+  });
+
+  it('reloads counts and the open email page after a mailbox job succeeds', () => {
+    const fixture = render({
+      mailboxId: 'mailbox-1', totalEmails: 1,
+      categories: [{ categoryId: 'category-1', name: 'Billing', count: 1 }],
+    });
+    cards(fixture)[0].click();
+    http.expectOne(emailsUrl('category-1', 1)).flush({ totalCount: 0, emails: [] });
+
+    const session = TestBed.inject(MailboxSessionService);
+    session.jobId.set('job-1');
+    TestBed.inject(MailboxJobsService).report({ id: 'job-1', mailboxId: 'mailbox-1', type: 2,
+      status: SyncJobStatus.Succeeded, completedItems: 1, totalItems: 1, createdAt: '', startedAt: null,
+      completedAt: null, errorSummary: null });
+    fixture.detectChanges();
+
+    http.expectOne(categoriesUrl).flush({ mailboxId: 'mailbox-1', totalEmails: 3,
+      categories: [{ categoryId: 'category-1', name: 'Billing', count: 3 }] });
+    http.expectOne(`${apiBaseUrl}/category-groups`).flush([]);
+    http.expectOne(emailsUrl('category-1', 1)).flush({ totalCount: 0, emails: [] });
+    fixture.detectChanges();
+    expect(cards(fixture)[0].getAttribute('aria-label')).toBe('Billing: 3 emails, 100% of mailbox');
   });
 });

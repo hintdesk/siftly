@@ -34,7 +34,49 @@ describe('mailbox routes', () => {
     const request = http.expectOne('/api/category-groups');
     expect(request.request.headers.get('Authorization')).toBe('Bearer token');
     request.flush([]);
-    expect(TestBed.inject(Router).url).toBe('/categories');
+    expect(TestBed.inject(Router).url).toBe('/settings/categories');
+  });
+
+  it('offers sync, resync, settings and lock in the account menu', async () => {
+    const session = TestBed.inject(MailboxSessionService);
+    session.establish('m1', 'secret', 'token');
+    session.mailboxName.set('Work');
+    const router = TestBed.inject(Router);
+    const navigate = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
+    const fixture = TestBed.createComponent(App);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const open = () => {
+      root.querySelector<HTMLButtonElement>('#account-menu-button')!.click();
+      fixture.detectChanges();
+    };
+    expect(root.querySelector('#account-menu')).toBeNull();
+    open();
+    expect(root.querySelector('#account-menu')?.textContent).toContain('Work');
+
+    root.querySelector<HTMLButtonElement>('#menu-sync')!.click();
+    fixture.detectChanges();
+    expect(root.querySelector('#account-menu')).toBeNull();
+    http.expectOne('/api/antiforgery').flush({ requestToken: 'csrf' });
+    const sync = http.expectOne('/api/mailboxes/m1/sync');
+    expect(sync.request.body).toEqual({ password: 'secret' });
+    sync.flush({ jobId: 'job1' });
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    http.expectOne('/api/sync-jobs/job1').flush({ id: 'job1', mailboxId: 'm1', type: 1, status: 1,
+      completedItems: 1, totalItems: 4, createdAt: '', startedAt: null, completedAt: null, errorSummary: null });
+    fixture.detectChanges();
+    expect(root.querySelector('aside[aria-label="Mailbox job"]')?.textContent).toContain('1 of 4 emails');
+    open();
+    expect(root.querySelector<HTMLButtonElement>('#menu-resync-all')!.disabled).toBe(true);
+
+    root.querySelector<HTMLButtonElement>('#menu-settings')!.click();
+    expect(navigate).toHaveBeenCalledWith('/settings');
+    open();
+    root.querySelector<HTMLButtonElement>('#menu-lock')!.click();
+    expect(session.mailboxId()).toBeNull();
+    expect(navigate).toHaveBeenCalledWith('/');
+    fixture.destroy();
   });
 
   it('redirects an idle workspace to the mailbox list when the session expires', () => {

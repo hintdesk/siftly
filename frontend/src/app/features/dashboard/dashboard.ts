@@ -1,14 +1,18 @@
-import { Component, DestroyRef, OnDestroy, OnInit, inject, signal } from '@angular/core';
+import { Component, DestroyRef, OnDestroy, OnInit, computed, effect, inject, signal, untracked } from '@angular/core';
 import { DatePipe } from '@angular/common';
-import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { Subscription } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { getApiErrorMessage } from '../../core/api/api-error';
+import { CategoryApiService, CategoryGroup } from '../../core/api/category-api.service';
 import {
   CategoryEmail, DashboardApiService, MailboxCategoryCount, MailboxCategoryDashboard,
 } from '../../core/api/dashboard-api.service';
 import { Mailbox, MailboxApiService } from '../../core/api/mailbox-api.service';
 import { MailboxSessionService } from '../../core/auth/mailbox-session.service';
+import { MailboxJobsService } from '../../core/jobs/mailbox-jobs.service';
+import { Icon } from '../../shared/icon';
+import { accentAt } from '../../shared/palette';
 
 interface EmailWithPreview extends CategoryEmail {
   preview: string;
@@ -18,6 +22,18 @@ interface EmailPageWithPreviews {
   totalCount: number;
   emails: EmailWithPreview[];
 }
+
+interface CategoryCard extends MailboxCategoryCount {
+  accent: ReturnType<typeof accentAt>;
+}
+
+interface CategorySection {
+  id: string;
+  name: string | null;
+  categories: CategoryCard[];
+}
+
+const pageSize = 10;
 
 function emailPreview(body: string): string {
   let preview = '';
@@ -35,119 +51,175 @@ function emailPreview(body: string): string {
 }
 
 @Component({
-  imports: [DatePipe, FormsModule],
+  imports: [DatePipe, Icon, RouterLink],
   selector: 'app-dashboard',
   template: `
-    <section class="mx-auto max-w-6xl px-5 py-10 sm:px-8">
-      <div>
-        <p class="text-sm font-semibold text-teal-700">Mailbox intelligence</p>
-        <h1 class="mt-2 text-3xl font-semibold tracking-tight text-slate-950">Category dashboard</h1>
-        <p class="mt-3 max-w-2xl text-slate-600">
-          See how this mailbox's messages are classified.
-        </p>
+    <section class="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+      <div class="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p class="text-sm font-medium text-indigo-600">Dashboard</p>
+          <h1 class="mt-1 text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">{{ selectedMailboxName() }}</h1>
+          @if (mailboxes()[0]; as mailbox) {
+            <p class="mt-1 text-sm text-slate-500">{{ mailbox.username }}</p>
+          }
+        </div>
+        @if (dashboard(); as data) {
+          <dl class="flex gap-3">
+            <div class="card px-4 py-2.5">
+              <dt class="text-xs font-medium text-slate-500">Emails</dt>
+              <dd class="text-lg font-semibold tabular-nums text-slate-900">{{ data.totalEmails }}</dd>
+            </div>
+            <div class="card px-4 py-2.5">
+              <dt class="text-xs font-medium text-slate-500">Categories</dt>
+              <dd class="text-lg font-semibold tabular-nums text-slate-900">{{ data.categories.length }}</dd>
+            </div>
+          </dl>
+        }
       </div>
 
       @if (errorMessage()) {
-        <p class="mt-6 rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">
-          {{ errorMessage() }}
-        </p>
+        <p class="alert-error mt-6" role="alert"><app-icon name="alert" class="mt-0.5" /> {{ errorMessage() }}</p>
       }
 
-      @if (loadingMailboxes()) {
-        <p class="mt-6 text-sm text-slate-600" role="status">Loading mailboxes…</p>
-      } @else if (mailboxes().length === 0) {
-        <p class="mt-6 rounded-2xl border border-dashed border-slate-300 p-8 text-center text-slate-600">
-          Connect a mailbox before viewing its dashboard.
-        </p>
-      } @else if (selectedMailboxId && loadingDashboard()) {
-        <p class="mt-6 text-sm text-slate-600" role="status">Loading category counts…</p>
-      } @else if (dashboard(); as data) {
-        <section class="mt-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8"
-          aria-labelledby="category-counts-heading">
-          <div class="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <h2 class="text-xl font-semibold text-slate-950" id="category-counts-heading">
-                {{ selectedMailboxName() }} category counts
-              </h2>
-              <p class="mt-1 text-sm text-slate-600">{{ data.totalEmails }} emails in this mailbox</p>
-            </div>
-          </div>
-
-          @if (!hasCategoryLabels(data)) {
-            <p class="mt-8 rounded-xl bg-slate-50 px-5 py-8 text-center text-slate-600" role="status">
-              No classified emails yet. Sync this mailbox to populate category counts.
-            </p>
-          } @else {
-            <ul class="mt-8 space-y-5" aria-label="Category email counts">
-              @for (category of data.categories; track category.categoryId) {
-                <li>
-                  <button type="button"
-                    class="mb-2 flex w-full items-center justify-between gap-4 rounded text-left hover:text-teal-700 focus-visible:outline-2 focus-visible:outline-teal-600"
-                    [attr.aria-pressed]="selectedCategory()?.categoryId === category.categoryId"
-                    (click)="selectCategory(category)">
-                    <span class="font-medium text-slate-800">{{ category.name }}</span>
-                    <span class="text-sm tabular-nums text-slate-600">
-                      {{ category.count }} {{ category.count === 1 ? 'email' : 'emails' }}
-                    </span>
-                  </button>
-                  <div class="h-3 overflow-hidden rounded-full bg-slate-100" aria-hidden="true">
-                    <div class="h-full rounded-full bg-teal-600 transition-all"
-                      [style.width.%]="barWidth(category.count, data)"></div>
-                  </div>
-                </li>
-              }
-            </ul>
+      @if (loadingMailboxes() || (selectedMailboxId && loadingDashboard())) {
+        <div class="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4" role="status" aria-label="Loading dashboard">
+          @for (placeholder of [1, 2, 3, 4]; track placeholder) {
+            <div class="card h-32 animate-pulse bg-slate-100/60"></div>
           }
-        </section>
-        @if (selectedCategory(); as category) {
-          <section class="mt-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8"
-            aria-labelledby="category-emails-heading">
-            <h2 class="text-xl font-semibold text-slate-950" id="category-emails-heading">
-              {{ category.name }} emails
-            </h2>
-            @if (loadingEmails()) {
-              <p class="mt-5 text-sm text-slate-600" role="status">Loading emails…</p>
-            } @else if (emailError()) {
-              <p class="mt-5 text-sm text-rose-700" role="alert">{{ emailError() }}</p>
-              <button type="button" class="mt-3 text-sm font-medium text-teal-700 underline"
-                (click)="loadEmails(emailPageNumber())">Try again</button>
-            } @else if (emailPage(); as page) {
-              @if (page.emails.length === 0) {
-                <p class="mt-5 text-sm text-slate-600" role="status">No emails in this category on this page.</p>
-              } @else {
-                <ul class="mt-5 divide-y divide-slate-200">
-                  @for (email of page.emails; track email.id) {
-                    <li class="py-5 first:pt-0">
-                      <div class="flex flex-wrap justify-between gap-2">
-                        <h3 class="font-semibold text-slate-950">{{ email.subject || '(No subject)' }}</h3>
-                        <time class="text-sm text-slate-600" [attr.datetime]="email.receivedAt">
-                          {{ email.receivedAt | date:'medium' }}
-                        </time>
-                      </div>
-                      <p class="mt-1 break-all text-sm text-slate-600">{{ email.sender }}</p>
-                      <p class="mt-3 whitespace-pre-wrap break-words text-sm text-slate-800"
-                        [id]="'email-body-' + email.id">{{ expandedEmailIds().has(email.id) ? email.textBody : email.preview }}</p>
-                      @if (email.preview !== email.textBody) {
-                        <button type="button" class="mt-2 text-sm font-medium text-teal-700 underline"
-                          [attr.aria-expanded]="expandedEmailIds().has(email.id)"
-                          [attr.aria-controls]="'email-body-' + email.id"
-                          (click)="toggleEmail(email.id)">
-                          {{ expandedEmailIds().has(email.id) ? 'Show less' : 'Show more' }}
-                        </button>
-                      }
+        </div>
+      } @else if (mailboxes().length === 0) {
+        <p class="card mt-8 p-10 text-center text-slate-500">Connect a mailbox before viewing its dashboard.</p>
+      } @else if (dashboard(); as data) {
+        @if (!hasCategoryLabels(data)) {
+          <div class="card mt-8 flex flex-col items-center px-6 py-14 text-center" role="status">
+            <span class="flex size-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-500">
+              <app-icon name="inbox" [size]="24" />
+            </span>
+            <h2 class="mt-4 font-semibold text-slate-900">No classified emails yet.</h2>
+            <p class="mt-1 max-w-md text-sm text-slate-500">
+              Add categories in <a routerLink="/settings/categories" class="font-medium text-indigo-600 hover:text-indigo-500">Settings</a>,
+              then run Sync from the account menu.
+            </p>
+          </div>
+        } @else {
+          <div class="mt-8 space-y-8" aria-label="Category email counts" role="list">
+            @for (section of sections(); track section.id) {
+              <section role="listitem">
+                @if (section.name) {
+                  <h2 class="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500">
+                    <app-icon name="tag" [size]="14" /> {{ section.name }}
+                  </h2>
+                }
+                <ul class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  @for (category of section.categories; track category.categoryId) {
+                    <li>
+                      <button type="button" [attr.data-category-id]="category.categoryId"
+                        [attr.aria-label]="category.name + ': ' + category.count + (category.count === 1 ? ' email, ' : ' emails, ') + share(category.count, data) + '% of mailbox'"
+                        class="card group flex h-full w-full flex-col p-5 text-left transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-2 focus-visible:outline-indigo-500"
+                        [class.ring-2]="selectedCategory()?.categoryId === category.categoryId"
+                        [class.ring-indigo-500]="selectedCategory()?.categoryId === category.categoryId"
+                        [attr.aria-pressed]="selectedCategory()?.categoryId === category.categoryId"
+                        (click)="selectCategory(category)">
+                        <span class="flex items-center gap-2">
+                          <span class="size-2 rounded-full" [class]="category.accent.dot"></span>
+                          <span class="truncate text-sm font-medium text-slate-600">{{ category.name }}</span>
+                        </span>
+                        <span class="mt-3 flex items-baseline gap-1.5">
+                          <span class="text-3xl font-semibold tabular-nums tracking-tight text-slate-900">{{ category.count }}</span>
+                          <span class="text-sm text-slate-500">{{ category.count === 1 ? 'email' : 'emails' }}</span>
+                        </span>
+                        <span class="mt-4 block h-1.5 overflow-hidden rounded-full bg-slate-100" aria-hidden="true">
+                          <span class="block h-full rounded-full transition-all" [class]="category.accent.bar"
+                            [style.width.%]="share(category.count, data)"></span>
+                        </span>
+                        <span class="mt-2 text-xs text-slate-500">{{ share(category.count, data) }}% of mailbox</span>
+                      </button>
                     </li>
                   }
                 </ul>
-              }
-              <nav class="mt-5 flex items-center justify-between gap-4" aria-label="Email pages">
-                <button type="button" class="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40"
-                  [disabled]="emailPageNumber() === 1" (click)="loadEmails(emailPageNumber() - 1)">Previous</button>
-                <span class="text-sm text-slate-600">Page {{ emailPageNumber() }} of {{ totalPages() }}</span>
-                <button type="button" class="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-40"
-                  [disabled]="emailPageNumber() >= totalPages()" (click)="loadEmails(emailPageNumber() + 1)">Next</button>
-              </nav>
+              </section>
             }
-          </section>
+          </div>
+
+          @if (selectedCategory(); as category) {
+            <section class="card mt-8 overflow-hidden" aria-labelledby="category-emails-heading">
+              <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
+                <h2 class="flex items-center gap-2 font-semibold text-slate-900" id="category-emails-heading">
+                  {{ category.name }} emails
+                </h2>
+                @if (emailPage(); as page) {
+                  <span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium tabular-nums text-slate-600">{{ page.totalCount }} total</span>
+                }
+              </div>
+              @if (loadingEmails()) {
+                <div class="space-y-3 p-5" role="status" aria-label="Loading emails">
+                  @for (placeholder of [1, 2, 3]; track placeholder) {
+                    <div class="h-10 animate-pulse rounded-lg bg-slate-100"></div>
+                  }
+                </div>
+              } @else if (emailError()) {
+                <div class="p-5">
+                  <p class="alert-error" role="alert"><app-icon name="alert" class="mt-0.5" /> {{ emailError() }}</p>
+                  <button type="button" class="btn-secondary mt-3" (click)="loadEmails(emailPageNumber())">Try again</button>
+                </div>
+              } @else if (emailPage(); as page) {
+                @if (page.emails.length === 0) {
+                  <p class="px-5 py-10 text-center text-sm text-slate-500" role="status">No emails in this category on this page.</p>
+                } @else {
+                  <div class="overflow-x-auto">
+                    <table class="w-full table-fixed text-left text-sm">
+                      <thead class="bg-slate-50/80 text-xs font-medium uppercase tracking-wide text-slate-500">
+                        <tr>
+                          <th scope="col" class="px-5 py-3">Subject</th>
+                          <th scope="col" class="hidden w-64 px-5 py-3 md:table-cell">From</th>
+                          <th scope="col" class="w-36 whitespace-nowrap px-5 py-3 text-right sm:w-44">Received</th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-slate-100">
+                        @for (email of page.emails; track email.id) {
+                          <tr class="align-top transition hover:bg-slate-50/70" [attr.data-email-id]="email.id">
+                            <td class="px-5 py-4">
+                              <p class="truncate font-medium text-slate-900">{{ email.subject || '(No subject)' }}</p>
+                              <p class="mt-0.5 truncate text-xs text-slate-500 md:hidden">{{ email.sender }}</p>
+                              <p class="mt-1 break-words text-slate-500"
+                                [class.line-clamp-2]="!expandedEmailIds().has(email.id)"
+                                [class.whitespace-pre-wrap]="expandedEmailIds().has(email.id)"
+                                [id]="'email-body-' + email.id">{{ expandedEmailIds().has(email.id) ? email.textBody : email.preview }}</p>
+                              @if (canExpand(email)) {
+                                <button type="button" class="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-500"
+                                  [attr.aria-expanded]="expandedEmailIds().has(email.id)"
+                                  [attr.aria-controls]="'email-body-' + email.id"
+                                  (click)="toggleEmail(email.id)">
+                                  {{ expandedEmailIds().has(email.id) ? 'Show less' : 'Show more' }}
+                                </button>
+                              }
+                            </td>
+                            <td class="hidden truncate px-5 py-4 text-slate-600 md:table-cell" [title]="email.sender">{{ email.sender }}</td>
+                            <td class="whitespace-nowrap px-5 py-4 text-right text-slate-500">
+                              <time [attr.datetime]="email.receivedAt" [title]="email.receivedAt | date:'full'">{{ email.receivedAt | date:'MMM d, y, HH:mm' }}</time>
+                            </td>
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  </div>
+                }
+                <nav class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-5 py-3" aria-label="Email pages">
+                  <span class="text-sm text-slate-500">Page {{ emailPageNumber() }} of {{ totalPages() }}</span>
+                  <div class="flex gap-2">
+                    <button type="button" class="btn-secondary px-2.5" [disabled]="emailPageNumber() === 1"
+                      (click)="loadEmails(emailPageNumber() - 1)"><app-icon name="chevron-left" /> Previous</button>
+                    <button type="button" class="btn-secondary px-2.5" [disabled]="emailPageNumber() >= totalPages()"
+                      (click)="loadEmails(emailPageNumber() + 1)">Next <app-icon name="chevron-right" /></button>
+                  </div>
+                </nav>
+              }
+            </section>
+          } @else {
+            <p class="mt-8 rounded-2xl border border-dashed border-slate-200 px-6 py-8 text-center text-sm text-slate-500">
+              Select a category card to see its emails.
+            </p>
+          }
         }
       }
     </section>
@@ -156,11 +228,14 @@ function emailPreview(body: string): string {
 export class Dashboard implements OnInit, OnDestroy {
   private readonly mailboxApi = inject(MailboxApiService);
   private readonly dashboardApi = inject(DashboardApiService);
+  private readonly categoryApi = inject(CategoryApiService);
   private readonly session = inject(MailboxSessionService);
+  private readonly jobs = inject(MailboxJobsService);
   private readonly destroyRef = inject(DestroyRef);
 
   mailboxes = signal<Mailbox[]>([]);
   dashboard = signal<MailboxCategoryDashboard | null>(null);
+  groups = signal<CategoryGroup[]>([]);
   loadingMailboxes = signal(true);
   loadingDashboard = signal(false);
   errorMessage = signal('');
@@ -172,8 +247,44 @@ export class Dashboard implements OnInit, OnDestroy {
   emailError = signal('');
   selectedMailboxId = '';
 
+  readonly sections = computed<CategorySection[]>(() => {
+    const data = this.dashboard();
+    if (!data) return [];
+    const remaining = new Map(data.categories.map((category) => [category.categoryId, category]));
+    const order = data.categories.map((category) => category.categoryId);
+    const card = (category: MailboxCategoryCount): CategoryCard =>
+      ({ ...category, accent: accentAt(order.indexOf(category.categoryId)) });
+    const sections: CategorySection[] = [];
+    for (const group of [...this.groups()].sort((a, b) => a.name.localeCompare(b.name))) {
+      const categories = group.categories
+        .map((category) => remaining.get(category.id))
+        .filter((category): category is MailboxCategoryCount => !!category)
+        .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+      categories.forEach((category) => remaining.delete(category.categoryId));
+      if (categories.length) sections.push({ id: group.id, name: group.name, categories: categories.map(card) });
+    }
+    if (remaining.size) {
+      sections.push({
+        id: 'ungrouped',
+        name: sections.length ? 'Other categories' : null,
+        categories: data.categories.filter((category) => remaining.has(category.categoryId)).map(card),
+      });
+    }
+    return sections;
+  });
+
   private dashboardRequest: Subscription | null = null;
   private emailRequest: Subscription | null = null;
+
+  constructor() {
+    let seenRuns = this.jobs.completedRuns();
+    effect(() => {
+      const runs = this.jobs.completedRuns();
+      if (runs === seenRuns) return;
+      seenRuns = runs;
+      untracked(() => this.refresh());
+    });
+  }
 
   ngOnInit(): void {
     const id = this.session.mailboxId();
@@ -184,6 +295,7 @@ export class Dashboard implements OnInit, OnDestroy {
     this.mailboxApi.getMailbox(id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (mailbox) => {
         this.mailboxes.set([mailbox]);
+        if (this.session.mailboxId() === mailbox.id) this.session.mailboxName.set(mailbox.name);
         this.loadingMailboxes.set(false);
         this.selectMailbox(mailbox.id);
       },
@@ -201,8 +313,6 @@ export class Dashboard implements OnInit, OnDestroy {
 
   selectMailbox(mailboxId: string): void {
     this.selectedMailboxId = mailboxId;
-    this.dashboardRequest?.unsubscribe();
-    this.dashboardRequest = null;
     this.emailRequest?.unsubscribe();
     this.emailRequest = null;
     this.selectedCategory.set(null);
@@ -211,25 +321,9 @@ export class Dashboard implements OnInit, OnDestroy {
     this.loadingEmails.set(false);
     this.emailError.set('');
     this.dashboard.set(null);
+    this.groups.set([]);
     this.errorMessage.set('');
-    if (!mailboxId) {
-      this.loadingDashboard.set(false);
-      return;
-    }
-
-    this.loadingDashboard.set(true);
-    this.dashboardRequest = this.dashboardApi.getMailboxCategories(mailboxId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (dashboard) => {
-          this.dashboard.set(dashboard);
-          this.loadingDashboard.set(false);
-        },
-        error: (error: unknown) => {
-          this.loadingDashboard.set(false);
-          this.errorMessage.set(getApiErrorMessage(error, 'Unable to load category counts.'));
-        },
-      });
+    this.loadDashboard(true);
   }
 
   selectCategory(category: MailboxCategoryCount): void {
@@ -279,7 +373,11 @@ export class Dashboard implements OnInit, OnDestroy {
   }
 
   totalPages(): number {
-    return Math.max(1, Math.ceil((this.emailPage()?.totalCount ?? 0) / 10));
+    return Math.max(1, Math.ceil((this.emailPage()?.totalCount ?? 0) / pageSize));
+  }
+
+  canExpand(email: EmailWithPreview): boolean {
+    return email.preview !== email.textBody || email.textBody.length > 120 || /\n/.test(email.textBody.trim());
   }
 
   selectedMailboxName(): string {
@@ -291,8 +389,53 @@ export class Dashboard implements OnInit, OnDestroy {
     return dashboard.categories.some((category) => category.count > 0);
   }
 
-  barWidth(count: number, dashboard: MailboxCategoryDashboard): number {
-    const maxCount = Math.max(...dashboard.categories.map((category) => category.count), 0);
-    return maxCount === 0 ? 0 : Math.round((count / maxCount) * 100);
+  share(count: number, dashboard: MailboxCategoryDashboard): number {
+    return dashboard.totalEmails === 0 ? 0 : Math.min(100, Math.round((count / dashboard.totalEmails) * 100));
+  }
+
+  private refresh(): void {
+    if (!this.selectedMailboxId) return;
+    this.loadDashboard(false);
+    const category = this.selectedCategory();
+    if (category) this.loadEmails(this.emailPageNumber());
+  }
+
+  private loadDashboard(showLoading: boolean): void {
+    const mailboxId = this.selectedMailboxId;
+    this.dashboardRequest?.unsubscribe();
+    this.dashboardRequest = null;
+    if (!mailboxId) {
+      this.loadingDashboard.set(false);
+      return;
+    }
+
+    this.loadingDashboard.set(showLoading);
+    const subscription = new Subscription();
+    subscription.add(this.dashboardApi.getMailboxCategories(mailboxId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (dashboard) => {
+          this.dashboard.set(dashboard);
+          this.syncSelectedCategory(dashboard);
+          this.loadingDashboard.set(false);
+        },
+        error: (error: unknown) => {
+          this.loadingDashboard.set(false);
+          this.errorMessage.set(getApiErrorMessage(error, 'Unable to load category counts.'));
+        },
+      }));
+    subscription.add(this.categoryApi.listGroups()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (groups) => this.groups.set(groups),
+        error: () => this.groups.set([]),
+      }));
+    this.dashboardRequest = subscription;
+  }
+
+  private syncSelectedCategory(dashboard: MailboxCategoryDashboard): void {
+    const selected = this.selectedCategory();
+    if (!selected) return;
+    this.selectedCategory.set(dashboard.categories.find((category) => category.categoryId === selected.categoryId) ?? null);
   }
 }

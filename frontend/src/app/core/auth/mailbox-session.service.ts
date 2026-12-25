@@ -21,6 +21,7 @@ export class MailboxSessionService {
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
   readonly expired = signal(false);
   readonly jobId = signal<string | null>(null);
+  readonly mailboxName = signal<string | null>(null);
   readonly mailboxId = this.currentMailboxId.asReadonly();
 
   unlock(mailboxId: string, password: string): Observable<void> {
@@ -86,6 +87,7 @@ export class MailboxSessionService {
     this.credentials = null;
     this.currentMailboxId.set(null);
     this.jobId.set(null);
+    this.mailboxName.set(null);
     return this.generation;
   }
 
