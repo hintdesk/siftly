@@ -18,18 +18,12 @@ public class ApplicationDbContextTests
         await using var context = new ApplicationDbContext(options);
         await context.Database.EnsureCreatedAsync();
 
-        var owner = new ApplicationUser { UserName = "owner", Email = "owner@example.test" };
-        context.Users.Add(owner);
-        await context.SaveChangesAsync();
-
         var mailbox = new Mailbox
         {
-            OwnerUserId = owner.Id,
             Name = "Primary",
             Host = "imap.example.test",
             Port = 993,
             Username = "owner",
-            EncryptedPassword = "ciphertext",
         };
         context.Mailboxes.Add(mailbox);
         await context.SaveChangesAsync();
@@ -73,20 +67,14 @@ public class ApplicationDbContextTests
         await using var context = new ApplicationDbContext(options);
         await context.Database.EnsureCreatedAsync();
 
-        var owner = new ApplicationUser { UserName = "owner", Email = "owner@example.test" };
-        context.Users.Add(owner);
-        await context.SaveChangesAsync();
-
-        var group = new CategoryGroup { OwnerUserId = owner.Id, Name = "Support" };
         var mailbox = new Mailbox
         {
-            OwnerUserId = owner.Id,
             Name = "Primary",
             Host = "imap.example.test",
             Port = 993,
             Username = "owner",
-            EncryptedPassword = "ciphertext",
         };
+        var group = new CategoryGroup { Mailbox = mailbox, Name = "Support" };
         context.AddRange(group, mailbox);
         await context.SaveChangesAsync();
 
@@ -121,6 +109,6 @@ public class ApplicationDbContextTests
 
         Assert.Equal("Billing", label.Category.Name);
         Assert.Equal("Support", label.Category.CategoryGroup.Name);
-        Assert.Equal(owner.Id, label.Category.CategoryGroup.OwnerUserId);
+        Assert.Equal(mailbox.Id, label.Category.CategoryGroup.MailboxId);
     }
 }

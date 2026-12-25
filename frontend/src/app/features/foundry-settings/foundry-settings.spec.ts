@@ -6,7 +6,7 @@ import { RouterTestingHarness } from '@angular/router/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { routes } from '../../app.routes';
 import { API_BASE_URL, apiInterceptor } from '../../core/api/api.config';
-import { AuthService } from '../../core/auth/auth.service';
+import { MailboxSessionService } from '../../core/auth/mailbox-session.service';
 
 describe('Foundry settings', () => {
   const apiBaseUrl = '/api';
@@ -22,9 +22,7 @@ describe('Foundry settings', () => {
       ],
     });
     http = TestBed.inject(HttpTestingController);
-    TestBed.inject(AuthService).currentUser.set({
-      id: 'user-1', username: 'user', displayName: 'User', roles: ['User'],
-    });
+    TestBed.inject(MailboxSessionService).establish('mailbox-1', 'secret', 'token');
   });
 
   afterEach(() => http.verify());
@@ -50,7 +48,7 @@ describe('Foundry settings', () => {
     key.dispatchEvent(new Event('input'));
     root.querySelector('form')!.dispatchEvent(new Event('submit'));
 
-    http.expectOne(`${apiBaseUrl}/auth/antiforgery`).flush({ requestToken: 'csrf-token' });
+    http.expectOne(`${apiBaseUrl}/antiforgery`).flush({ requestToken: 'csrf-token' });
     const save = http.expectOne(`${apiBaseUrl}/foundry-settings`);
     expect(save.request.method).toBe('PUT');
     expect(save.request.body).toEqual({
@@ -86,7 +84,7 @@ describe('Foundry settings', () => {
     deployment.dispatchEvent(new Event('input'));
     root.querySelector('form')!.dispatchEvent(new Event('submit'));
 
-    http.expectOne(`${apiBaseUrl}/auth/antiforgery`).flush({ requestToken: 'csrf-token' });
+    http.expectOne(`${apiBaseUrl}/antiforgery`).flush({ requestToken: 'csrf-token' });
     const save = http.expectOne(`${apiBaseUrl}/foundry-settings`);
     expect(save.request.body.apiKey).toBeNull();
     expect(save.request.body.deploymentName).toBe('new');
@@ -111,7 +109,7 @@ describe('Foundry settings', () => {
     const root = harness.routeNativeElement!;
     root.querySelector<HTMLButtonElement>('#foundry-test-connection')!.click();
 
-    http.expectOne(`${apiBaseUrl}/auth/antiforgery`).flush({ requestToken: 'csrf-token' });
+    http.expectOne(`${apiBaseUrl}/antiforgery`).flush({ requestToken: 'csrf-token' });
     const test = http.expectOne(`${apiBaseUrl}/foundry-settings/test`);
     expect(test.request.method).toBe('POST');
     expect(test.request.body).toEqual({

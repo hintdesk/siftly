@@ -46,9 +46,9 @@ public sealed class DecisionApiClient(
             .Where(mailbox => mailbox.Id == mailboxId)
             .Select(mailbox => new
             {
-                mailbox.Owner.FoundryEndpoint,
-                mailbox.Owner.FoundryDeploymentName,
-                mailbox.Owner.FoundryEncryptedApiKey,
+                mailbox.FoundryEndpoint,
+                mailbox.FoundryDeploymentName,
+                mailbox.FoundryEncryptedApiKey,
             })
             .SingleOrDefaultAsync(cancellationToken);
         if (settings is null ||

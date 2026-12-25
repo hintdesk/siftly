@@ -32,16 +32,16 @@ public class EmailSyncProcessorTests
             services.AddSingleton<IEmailClassifier>(classifier);
         });
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
         var mailboxId = await CreateMailboxWithCategoryAsync(factory, owner.Id);
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var jobId = await scope.ServiceProvider.GetRequiredService<IJobQueue>().EnqueueAsync(
-            mailboxId, owner.Id, SyncJobType.Sync, CancellationToken.None);
+            mailboxId, "app-secret", SyncJobType.Sync, CancellationToken.None);
         var job = await database.SyncJobs.SingleAsync(item => item.Id == jobId);
 
         await scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>()
-            .ProcessAsync(job, (_, _, _) => Task.CompletedTask, CancellationToken.None);
+            .ProcessAsync(job, "app-secret", (_, _, _) => Task.CompletedTask, CancellationToken.None);
 
         Assert.Equal([100, 100, 50], classifier.BatchSizes);
         Assert.Equal(250, await database.EmailMessages.CountAsync());
@@ -64,7 +64,7 @@ public class EmailSyncProcessorTests
             services.AddSingleton<IEmailClassifier>(classifier);
         });
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
         var mailboxId = await CreateMailboxWithCategoryAsync(factory, owner.Id);
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -82,11 +82,11 @@ public class EmailSyncProcessorTests
         });
         await database.SaveChangesAsync();
         var jobId = await scope.ServiceProvider.GetRequiredService<IJobQueue>().EnqueueAsync(
-            mailboxId, owner.Id, SyncJobType.Sync, CancellationToken.None);
+            mailboxId, "app-secret", SyncJobType.Sync, CancellationToken.None);
         var job = await database.SyncJobs.SingleAsync(item => item.Id == jobId);
 
         await scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>()
-            .ProcessAsync(job, (_, _, _) => Task.CompletedTask, CancellationToken.None);
+            .ProcessAsync(job, "app-secret", (_, _, _) => Task.CompletedTask, CancellationToken.None);
 
         Assert.Equal([1], classifier.BatchSizes);
         var email = await database.EmailMessages.SingleAsync();
@@ -116,17 +116,18 @@ public class EmailSyncProcessorTests
             services.AddSingleton<IEmailClassifier>(classifier);
         });
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
         var mailboxId = await CreateMailboxWithCategoryAsync(factory, owner.Id);
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var jobId = await scope.ServiceProvider.GetRequiredService<IJobQueue>().EnqueueAsync(
-            mailboxId, owner.Id, SyncJobType.Sync, CancellationToken.None);
+            mailboxId, "app-secret", SyncJobType.Sync, CancellationToken.None);
         var job = await database.SyncJobs.SingleAsync(item => item.Id == jobId);
 
         await scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>()
             .ProcessAsync(
                 job,
+                "app-secret",
                 (completed, _, _) =>
                 {
                     progress.Add(completed);
@@ -155,16 +156,16 @@ public class EmailSyncProcessorTests
                 (_, _, _) => Task.FromResult<IReadOnlyList<CategoryProbability>>([])));
         });
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
         var mailboxId = await CreateMailboxAsync(factory, owner.Id);
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var jobId = await scope.ServiceProvider.GetRequiredService<IJobQueue>().EnqueueAsync(
-            mailboxId, owner.Id, SyncJobType.InitialImport, CancellationToken.None);
+            mailboxId, "app-secret", SyncJobType.InitialImport, CancellationToken.None);
         var job = await database.SyncJobs.SingleAsync(item => item.Id == jobId);
 
         await scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>()
-            .ProcessAsync(job, (_, _, _) => Task.CompletedTask, CancellationToken.None);
+            .ProcessAsync(job, "app-secret", (_, _, _) => Task.CompletedTask, CancellationToken.None);
 
         var email = await database.EmailMessages.SingleAsync(item => item.MailboxId == mailboxId);
         Assert.Equal(TimeSpan.Zero, email.ReceivedAt.Offset);
@@ -188,18 +189,18 @@ public class EmailSyncProcessorTests
                     new FoundryConfigurationMissingException())));
         });
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
         var mailboxId = await CreateMailboxWithCategoryAsync(factory, owner.Id);
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var jobId = await scope.ServiceProvider.GetRequiredService<IJobQueue>().EnqueueAsync(
-            mailboxId, owner.Id, SyncJobType.InitialImport, CancellationToken.None);
+            mailboxId, "app-secret", SyncJobType.InitialImport, CancellationToken.None);
         var job = await database.SyncJobs.SingleAsync(item => item.Id == jobId);
 
         var handler = scope.ServiceProvider.GetServices<ISyncJobHandler>()
             .Single(candidate => candidate.Type == SyncJobType.InitialImport);
         var error = await Assert.ThrowsAsync<EmailClassificationFailedException>(() =>
-            handler.ExecuteAsync(job, (_, _, _) => Task.CompletedTask, CancellationToken.None));
+            handler.ExecuteAsync(job, "app-secret", (_, _, _) => Task.CompletedTask, CancellationToken.None));
 
         Assert.Contains("Foundry", error.Message);
         var email = await database.EmailMessages.SingleAsync(item => item.MailboxId == mailboxId);
@@ -224,20 +225,20 @@ public class EmailSyncProcessorTests
                     new InvalidOperationException("provider error includes private content"))));
         });
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
         var mailboxId = await CreateMailboxWithCategoryAsync(factory, owner.Id);
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var jobQueue = scope.ServiceProvider.GetRequiredService<IJobQueue>();
         var jobId = await jobQueue.EnqueueAsync(
             mailboxId,
-            owner.Id,
+            "app-secret",
             SyncJobType.InitialImport,
             CancellationToken.None);
         var job = await database.SyncJobs.SingleAsync(item => item.Id == jobId);
 
         var result = await scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>()
-            .ProcessAsync(job, (_, _, _) => Task.CompletedTask, CancellationToken.None);
+            .ProcessAsync(job, "app-secret", (_, _, _) => Task.CompletedTask, CancellationToken.None);
 
         database.ChangeTracker.Clear();
         var message = await database.EmailMessages
@@ -251,49 +252,30 @@ public class EmailSyncProcessorTests
 
     private static async Task<Guid> CreateMailboxWithCategoryAsync(
         TestWebApplicationFactory factory,
-        string ownerUserId)
+        Guid mailboxId)
     {
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var protector = scope.ServiceProvider.GetRequiredService<MailboxSecretProtector>();
-        var group = new CategoryGroup { OwnerUserId = ownerUserId, Name = "Operations" };
+        var group = new CategoryGroup { MailboxId = mailboxId, Name = "Operations" };
         var category = new Category { Name = "Urgent", CategoryGroup = group };
-        var mailbox = new Mailbox
-        {
-            OwnerUserId = ownerUserId,
-            Name = "Inbox",
-            Host = "imap.example.test",
-            Port = 993,
-            Username = ownerUserId,
-            EncryptedPassword = protector.Protect("app-secret"),
-        };
+        var mailbox = await database.Mailboxes.SingleAsync(item => item.Id == mailboxId);
         mailbox.GroupAssignments.Add(new MailboxGroupAssignment
         {
             Mailbox = mailbox,
             CategoryGroup = group,
         });
-        database.AddRange(group, category, mailbox);
+        database.AddRange(group, category);
         await database.SaveChangesAsync();
         return mailbox.Id;
     }
 
     private static async Task<Guid> CreateMailboxAsync(
         TestWebApplicationFactory factory,
-        string ownerUserId)
+        Guid mailboxId)
     {
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var protector = scope.ServiceProvider.GetRequiredService<MailboxSecretProtector>();
-        var mailbox = new Mailbox
-        {
-            OwnerUserId = ownerUserId,
-            Name = "Inbox",
-            Host = "imap.example.test",
-            Port = 993,
-            Username = ownerUserId,
-            EncryptedPassword = protector.Protect("app-secret"),
-        };
-        database.Add(mailbox);
+        var mailbox = await database.Mailboxes.SingleAsync(item => item.Id == mailboxId);
         await database.SaveChangesAsync();
         return mailbox.Id;
     }

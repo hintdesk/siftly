@@ -38,10 +38,9 @@ public sealed class FoundrySettingsTests
                 .ConfigurePrimaryHttpMessageHandler(() => handler);
         });
         await factory.InitializeDatabaseAsync();
-        var user = await factory.CreateUserAsync("user@example.test", "StrongPassword123!", "User");
+        var user = await factory.CreateMailboxAsync("user@example.test");
         using var client = factory.CreateHttpsClient();
-        client.DefaultRequestHeaders.Add("X-Test-User", user.Id);
-        client.DefaultRequestHeaders.Add("X-Test-Role", "User");
+        factory.Authorize(client, user.Id);
         var token = await factory.GetAntiforgeryTokenAsync(client);
         using var request = new HttpRequestMessage(HttpMethod.Post, "/api/foundry-settings/test")
         {
@@ -62,7 +61,7 @@ public sealed class FoundrySettingsTests
             requestedUri);
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var stored = await database.Users.FindAsync(user.Id);
+        var stored = await database.Mailboxes.FindAsync(user.Id);
         Assert.Null(stored!.FoundryEndpoint);
         Assert.Null(stored.FoundryEncryptedApiKey);
     }
@@ -72,11 +71,10 @@ public sealed class FoundrySettingsTests
     {
         using var factory = new TestWebApplicationFactory();
         await factory.InitializeDatabaseAsync();
-        var first = await factory.CreateUserAsync("first@example.test", "StrongPassword123!", "User");
-        var second = await factory.CreateUserAsync("second@example.test", "StrongPassword123!", "User");
+        var first = await factory.CreateMailboxAsync("first@example.test");
+        var second = await factory.CreateMailboxAsync("second@example.test");
         using var client = factory.CreateHttpsClient();
-        client.DefaultRequestHeaders.Add("X-Test-User", first.Id);
-        client.DefaultRequestHeaders.Add("X-Test-Role", "User");
+        factory.Authorize(client, first.Id);
 
         var token = await factory.GetAntiforgeryTokenAsync(client);
         using var save = new HttpRequestMessage(HttpMethod.Put, "/api/foundry-settings")
@@ -102,20 +100,18 @@ public sealed class FoundrySettingsTests
         using (var scope = factory.Services.CreateScope())
         {
             var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var stored = await database.Users.FindAsync(first.Id);
+            var stored = await database.Mailboxes.FindAsync(first.Id);
             Assert.NotNull(stored);
             var encrypted = database.Entry(stored).Property<string>("FoundryEncryptedApiKey").CurrentValue;
             Assert.False(string.IsNullOrWhiteSpace(encrypted));
             Assert.DoesNotContain("test-key-not-for-production", encrypted);
         }
 
-        client.DefaultRequestHeaders.Remove("X-Test-User");
-        client.DefaultRequestHeaders.Add("X-Test-User", second.Id);
+        factory.Authorize(client, second.Id);
         var secondSettings = await client.GetFromJsonAsync<JsonElement>("/api/foundry-settings");
         Assert.False(secondSettings.GetProperty("hasApiKey").GetBoolean());
 
-        client.DefaultRequestHeaders.Remove("X-Test-User");
-        client.DefaultRequestHeaders.Add("X-Test-User", first.Id);
+        factory.Authorize(client, first.Id);
         token = await factory.GetAntiforgeryTokenAsync(client);
         using var update = new HttpRequestMessage(HttpMethod.Put, "/api/foundry-settings")
         {
@@ -154,10 +150,9 @@ public sealed class FoundrySettingsTests
     {
         using var factory = new TestWebApplicationFactory();
         await factory.InitializeDatabaseAsync();
-        var user = await factory.CreateUserAsync("user@example.test", "StrongPassword123!", "User");
+        var user = await factory.CreateMailboxAsync("user@example.test");
         using var client = factory.CreateHttpsClient();
-        client.DefaultRequestHeaders.Add("X-Test-User", user.Id);
-        client.DefaultRequestHeaders.Add("X-Test-Role", "User");
+        factory.Authorize(client, user.Id);
         var token = await factory.GetAntiforgeryTokenAsync(client);
         using var request = new HttpRequestMessage(HttpMethod.Put, "/api/foundry-settings")
         {
@@ -186,10 +181,9 @@ public sealed class FoundrySettingsTests
     {
         using var factory = new TestWebApplicationFactory();
         await factory.InitializeDatabaseAsync();
-        var user = await factory.CreateUserAsync("user@example.test", "StrongPassword123!", "User");
+        var user = await factory.CreateMailboxAsync("user@example.test");
         using var client = factory.CreateHttpsClient();
-        client.DefaultRequestHeaders.Add("X-Test-User", user.Id);
-        client.DefaultRequestHeaders.Add("X-Test-Role", "User");
+        factory.Authorize(client, user.Id);
         var token = await factory.GetAntiforgeryTokenAsync(client);
         using var request = new HttpRequestMessage(HttpMethod.Put, "/api/foundry-settings")
         {

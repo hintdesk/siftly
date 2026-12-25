@@ -15,7 +15,7 @@ public sealed class DashboardTests
     {
         using var factory = new TestWebApplicationFactory();
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
         var (mailboxId, otherMailboxId, categoryIds) =
             await CreateTwoMailboxesWithLabelsAsync(factory, owner.Id);
         using var client = CreateUserClient(factory, owner.Id);
@@ -45,9 +45,9 @@ public sealed class DashboardTests
     {
         using var factory = new TestWebApplicationFactory();
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
-        var other = await factory.CreateUserAsync("other@example.test", "StrongPassword123!", "User");
-        var foreignMailboxId = await CreateMailboxAsync(factory, other.Id);
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
+        var other = await factory.CreateMailboxAsync("other@example.test");
+        var foreignMailboxId = other.Id;
         using var client = CreateUserClient(factory, owner.Id);
 
         using var response = await client.GetAsync(
@@ -61,7 +61,7 @@ public sealed class DashboardTests
     {
         using var factory = new TestWebApplicationFactory(useUtcReceivedAt: true);
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
         var (mailboxId, _, categoryIds) = await CreateTwoMailboxesWithLabelsAsync(factory, owner.Id);
         using (var scope = factory.Services.CreateScope())
         {
@@ -108,8 +108,8 @@ public sealed class DashboardTests
     {
         using var factory = new TestWebApplicationFactory();
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
-        var other = await factory.CreateUserAsync("other@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
+        var other = await factory.CreateMailboxAsync("other@example.test");
         var (mailboxId, _, categories) = await CreateTwoMailboxesWithLabelsAsync(factory, owner.Id);
         using var foreignClient = CreateUserClient(factory, other.Id);
         using var ownerClient = CreateUserClient(factory, owner.Id);
@@ -127,39 +127,43 @@ public sealed class DashboardTests
         Assert.Equal(HttpStatusCode.BadRequest, invalidResponse.StatusCode);
     }
 
-    private static HttpClient CreateUserClient(TestWebApplicationFactory factory, string userId)
+    private static HttpClient CreateUserClient(TestWebApplicationFactory factory, Guid mailboxId)
     {
         var client = factory.CreateHttpsClient();
-        client.DefaultRequestHeaders.Add("X-Test-User", userId);
-        client.DefaultRequestHeaders.Add("X-Test-Role", "User");
+        factory.Authorize(client, mailboxId);
         return client;
     }
 
     private static async Task<(Guid MailboxId, Guid OtherMailboxId, CategoryIds CategoryIds)>
-        CreateTwoMailboxesWithLabelsAsync(TestWebApplicationFactory factory, string ownerUserId)
+        CreateTwoMailboxesWithLabelsAsync(TestWebApplicationFactory factory, Guid mailboxId)
     {
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var group = new CategoryGroup { OwnerUserId = ownerUserId, Name = "Support" };
+        var group = new CategoryGroup { MailboxId = mailboxId, Name = "Support" };
         var billing = new Category { Name = "Billing", CategoryGroup = group };
         var technical = new Category { Name = "Technical", CategoryGroup = group };
         var other = new Category { Name = "Other", CategoryGroup = group };
-        var mailbox = CreateMailbox(ownerUserId, "Primary", group);
-        var otherMailbox = CreateMailbox(ownerUserId, "Secondary", group);
+        var mailbox = await database.Mailboxes.SingleAsync(item => item.Id == mailboxId);
+        mailbox.GroupAssignments.Add(new MailboxGroupAssignment { Mailbox = mailbox, CategoryGroup = group });
+        var otherMailbox = new Mailbox { Name = $"Secondary-{mailboxId}", Host = "imap.example.test", Port = 993, Username = "other" };
+        var otherGroup = new CategoryGroup { Mailbox = otherMailbox, Name = "Support" };
+        var otherBilling = new Category { Name = "Billing", CategoryGroup = otherGroup };
+        otherMailbox.GroupAssignments.Add(new MailboxGroupAssignment { Mailbox = otherMailbox, CategoryGroup = otherGroup });
         var primaryEmailOne = CreateEmail(mailbox, 1, "First primary email");
         var primaryEmailTwo = CreateEmail(mailbox, 2, "Second primary email");
         var secondaryEmail = CreateEmail(otherMailbox, 1, "Secondary mailbox email");
         primaryEmailOne.Labels.Add(CreateLabel(primaryEmailOne, billing));
         primaryEmailOne.Labels.Add(CreateLabel(primaryEmailOne, technical));
         primaryEmailTwo.Labels.Add(CreateLabel(primaryEmailTwo, billing));
-        secondaryEmail.Labels.Add(CreateLabel(secondaryEmail, billing));
+        secondaryEmail.Labels.Add(CreateLabel(secondaryEmail, otherBilling));
         database.AddRange(
             group,
             billing,
             technical,
             other,
-            mailbox,
             otherMailbox,
+            otherGroup,
+            otherBilling,
             primaryEmailOne,
             primaryEmailTwo,
             secondaryEmail);
@@ -169,48 +173,6 @@ public sealed class DashboardTests
             mailbox.Id,
             otherMailbox.Id,
             new CategoryIds(billing.Id, technical.Id, other.Id));
-    }
-
-    private static async Task<Guid> CreateMailboxAsync(
-        TestWebApplicationFactory factory,
-        string ownerUserId)
-    {
-        using var scope = factory.Services.CreateScope();
-        var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var mailbox = new Mailbox
-        {
-            OwnerUserId = ownerUserId,
-            Name = "Foreign mailbox",
-            Host = "imap.example.test",
-            Port = 993,
-            Username = ownerUserId,
-            EncryptedPassword = "encrypted",
-        };
-        database.Mailboxes.Add(mailbox);
-        await database.SaveChangesAsync();
-        return mailbox.Id;
-    }
-
-    private static Mailbox CreateMailbox(
-        string ownerUserId,
-        string name,
-        CategoryGroup group)
-    {
-        var mailbox = new Mailbox
-        {
-            OwnerUserId = ownerUserId,
-            Name = name,
-            Host = "imap.example.test",
-            Port = 993,
-            Username = ownerUserId,
-            EncryptedPassword = "encrypted",
-        };
-        mailbox.GroupAssignments.Add(new MailboxGroupAssignment
-        {
-            Mailbox = mailbox,
-            CategoryGroup = group,
-        });
-        return mailbox;
     }
 
     private static EmailMessage CreateEmail(Mailbox mailbox, uint uid, string subject) =>

@@ -12,12 +12,12 @@ namespace Hintdesk.Siftly.Api.Tests.Categories;
 public class CategoryGroupAuthorizationTests
 {
     [Fact]
-    public async Task OwnerCanManageGroupsAndCategoriesButOtherUsersCannot()
+    public async Task MailboxCanManageGroupsAndCategoriesButAnotherMailboxCannot()
     {
         using var factory = new TestWebApplicationFactory();
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
-        var other = await factory.CreateUserAsync("other@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
+        var other = await factory.CreateMailboxAsync("other@example.test");
         using var ownerClient = CreateClient(factory, owner.Id);
         using var otherClient = CreateClient(factory, other.Id);
 
@@ -75,12 +75,12 @@ public class CategoryGroupAuthorizationTests
     {
         using var factory = new TestWebApplicationFactory();
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
-        var other = await factory.CreateUserAsync("other@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
+        var other = await factory.CreateMailboxAsync("other@example.test");
         using var ownerClient = CreateClient(factory, owner.Id);
         using var otherClient = CreateClient(factory, other.Id);
 
-        var mailboxId = await CreateMailboxAsync(factory, owner.Id, "Inbox");
+        var mailboxId = owner.Id;
         var foreignGroupId = await CreateGroupAsync(factory, otherClient, "Private group");
         var response = await SendMutationAsync(
             factory,
@@ -96,12 +96,21 @@ public class CategoryGroupAuthorizationTests
     {
         using var factory = new TestWebApplicationFactory();
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
         using var client = CreateClient(factory, owner.Id);
 
-        var mailboxId = await CreateMailboxAsync(factory, owner.Id, "Inbox");
+        var mailboxId = owner.Id;
         var firstGroupId = await CreateGroupAsync(factory, client, "Operations");
         var secondGroupId = await CreateGroupAsync(factory, client, "Finance");
+        using (var initialScope = factory.Services.CreateScope())
+        {
+            var automaticallyAssigned = await initialScope.ServiceProvider.GetRequiredService<ApplicationDbContext>()
+                .MailboxGroupAssignments.Where(assignment => assignment.MailboxId == mailboxId)
+                .Select(assignment => assignment.CategoryGroupId).ToListAsync();
+            Assert.Equal(2, automaticallyAssigned.Count);
+            Assert.Contains(firstGroupId, automaticallyAssigned);
+            Assert.Contains(secondGroupId, automaticallyAssigned);
+        }
         var firstResponse = await SendMutationAsync(
             factory,
             client,
@@ -124,11 +133,10 @@ public class CategoryGroupAuthorizationTests
         Assert.Equal(2, assignments.Count);
     }
 
-    private static HttpClient CreateClient(TestWebApplicationFactory factory, string userId)
+    private static HttpClient CreateClient(TestWebApplicationFactory factory, Guid mailboxId)
     {
         var client = factory.CreateHttpsClient();
-        client.DefaultRequestHeaders.Add("X-Test-User", userId);
-        client.DefaultRequestHeaders.Add("X-Test-Role", "User");
+        factory.Authorize(client, mailboxId);
         return client;
     }
 
@@ -161,27 +169,6 @@ public class CategoryGroupAuthorizationTests
             new { name, description = "Initial description" });
         response.EnsureSuccessStatusCode();
         return await ReadIdAsync(response);
-    }
-
-    private static async Task<Guid> CreateMailboxAsync(
-        TestWebApplicationFactory factory,
-        string ownerUserId,
-        string name)
-    {
-        using var scope = factory.Services.CreateScope();
-        var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var mailbox = new Mailbox
-        {
-            OwnerUserId = ownerUserId,
-            Name = name,
-            Host = "imap.example.test",
-            Port = 993,
-            Username = ownerUserId,
-            EncryptedPassword = "encrypted",
-        };
-        database.Mailboxes.Add(mailbox);
-        await database.SaveChangesAsync();
-        return mailbox.Id;
     }
 
     private static async Task<HttpResponseMessage> SendMutationAsync(

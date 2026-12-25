@@ -1,11 +1,10 @@
 using Hintdesk.Siftly.Api.Models;
-using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
 namespace Hintdesk.Siftly.Api.Data;
 
 public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options)
-    : IdentityDbContext<ApplicationUser>(options)
+    : DbContext(options)
 {
     public DbSet<Mailbox> Mailboxes => Set<Mailbox>();
     public DbSet<CategoryGroup> CategoryGroups => Set<CategoryGroup>();
@@ -20,39 +19,24 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
     {
         base.OnModelCreating(builder);
 
-        builder.Entity<ApplicationUser>()
-            .Property(x => x.DisplayName)
-            .HasMaxLength(120)
-            .IsRequired();
-
-        builder.Entity<ApplicationUser>()
-            .Property(x => x.FoundryEndpoint)
-            .HasMaxLength(2048);
-        builder.Entity<ApplicationUser>()
-            .Property(x => x.FoundryDeploymentName)
-            .HasMaxLength(128);
-
         builder.Entity<Mailbox>(entity =>
         {
             entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
             entity.Property(x => x.Host).HasMaxLength(255).IsRequired();
             entity.Property(x => x.Username).HasMaxLength(320).IsRequired();
-            entity.Property(x => x.EncryptedPassword).IsRequired();
-            entity.HasIndex(x => new { x.OwnerUserId, x.Name }).IsUnique();
-            entity.HasOne(x => x.Owner)
-                .WithMany(x => x.Mailboxes)
-                .HasForeignKey(x => x.OwnerUserId)
-                .OnDelete(DeleteBehavior.Restrict);
+            entity.Property(x => x.FoundryEndpoint).HasMaxLength(2048);
+            entity.Property(x => x.FoundryDeploymentName).HasMaxLength(128);
+            entity.HasIndex(x => x.Name).IsUnique();
         });
 
         builder.Entity<CategoryGroup>(entity =>
         {
             entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
-            entity.HasIndex(x => new { x.OwnerUserId, x.Name }).IsUnique();
-            entity.HasOne(x => x.Owner)
+            entity.HasIndex(x => new { x.MailboxId, x.Name }).IsUnique();
+            entity.HasOne(x => x.Mailbox)
                 .WithMany(x => x.CategoryGroups)
-                .HasForeignKey(x => x.OwnerUserId)
-                .OnDelete(DeleteBehavior.Restrict);
+                .HasForeignKey(x => x.MailboxId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         builder.Entity<Category>(entity =>
@@ -116,10 +100,6 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
                 .WithMany(x => x.SyncJobs)
                 .HasForeignKey(x => x.MailboxId)
                 .OnDelete(DeleteBehavior.Cascade);
-            entity.HasOne(x => x.RequestedBy)
-                .WithMany()
-                .HasForeignKey(x => x.RequestedByUserId)
-                .OnDelete(DeleteBehavior.Restrict);
         });
 
         builder.Entity<ResyncStagedLabel>(entity =>

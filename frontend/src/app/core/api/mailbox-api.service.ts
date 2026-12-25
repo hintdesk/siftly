@@ -23,7 +23,13 @@ export interface MailboxRequest {
 
 export interface MailboxCreated {
   mailbox: Mailbox;
+  token: string;
   initialJobId: string;
+}
+
+export interface PublicMailbox {
+  id: string;
+  name: string;
 }
 
 export interface MailboxSyncResponse {
@@ -35,25 +41,37 @@ export class MailboxApiService {
   private readonly http = inject(HttpClient);
   private readonly apiBaseUrl = inject(API_BASE_URL);
 
-  listMailboxes(): Observable<Mailbox[]> {
-    return this.http.get<Mailbox[]>(`${this.apiBaseUrl}/mailboxes`);
+  listMailboxes(): Observable<PublicMailbox[]> {
+    return this.http.get<PublicMailbox[]>(`${this.apiBaseUrl}/mailboxes/public`);
+  }
+
+  getMailbox(mailboxId: string): Observable<Mailbox> {
+    return this.http.get<Mailbox>(`${this.apiBaseUrl}/mailboxes/${encodeURIComponent(mailboxId)}`);
   }
 
   createMailbox(request: MailboxRequest): Observable<MailboxCreated> {
     return this.http.post<MailboxCreated>(`${this.apiBaseUrl}/mailboxes`, request);
   }
 
-  sync(mailboxId: string): Observable<MailboxSyncResponse> {
+  updateMailbox(mailboxId: string, request: MailboxRequest): Observable<void> {
+    return this.http.put<void>(`${this.apiBaseUrl}/mailboxes/${encodeURIComponent(mailboxId)}`, request);
+  }
+
+  deleteMailbox(mailboxId: string): Observable<void> {
+    return this.http.delete<void>(`${this.apiBaseUrl}/mailboxes/${encodeURIComponent(mailboxId)}`);
+  }
+
+  sync(mailboxId: string, password: string): Observable<MailboxSyncResponse> {
     return this.http.post<MailboxSyncResponse>(
-      `${this.apiBaseUrl}/mailboxes/${mailboxId}/sync`,
-      null,
+      `${this.apiBaseUrl}/mailboxes/${encodeURIComponent(mailboxId)}/sync`,
+      { password },
     );
   }
 
-  resyncAll(mailboxId: string): Observable<MailboxSyncResponse> {
+  resyncAll(mailboxId: string, password: string): Observable<MailboxSyncResponse> {
     return this.http.post<MailboxSyncResponse>(
-      `${this.apiBaseUrl}/mailboxes/${mailboxId}/resync-all`,
-      null,
+      `${this.apiBaseUrl}/mailboxes/${encodeURIComponent(mailboxId)}/resync-all`,
+      { password },
     );
   }
 }

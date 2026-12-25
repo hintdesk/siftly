@@ -22,11 +22,11 @@ public sealed class ResyncProcessorTests
             services.AddSingleton<IEmailClassifier>(classifier);
         });
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
         var (mailboxId, _, _) = await CreateMailboxWithEmailsAsync(factory, owner.Id, emailCount: 250);
         using var scope = factory.Services.CreateScope();
         var jobId = await scope.ServiceProvider.GetRequiredService<IJobQueue>().EnqueueAsync(
-            mailboxId, owner.Id, SyncJobType.ResyncAll, CancellationToken.None);
+            mailboxId, "app-secret", SyncJobType.ResyncAll, CancellationToken.None);
         var job = await scope.ServiceProvider.GetRequiredService<IJobQueue>()
             .ClaimNextAsync(TimeSpan.FromMinutes(2), CancellationToken.None);
 
@@ -42,16 +42,15 @@ public sealed class ResyncProcessorTests
     {
         using var factory = new TestWebApplicationFactory();
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
-        var otherUser = await factory.CreateUserAsync("other@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
+        var otherUser = await factory.CreateMailboxAsync("other@example.test");
         var (mailboxId, _, _) = await CreateMailboxWithEmailsAsync(factory, owner.Id);
         using var client = factory.CreateHttpsClient();
-        client.DefaultRequestHeaders.Add("X-Test-User", owner.Id);
-        client.DefaultRequestHeaders.Add("X-Test-Role", "User");
+        factory.Authorize(client, owner.Id);
         var token = await factory.GetAntiforgeryTokenAsync(client);
         using var request = new HttpRequestMessage(
             HttpMethod.Post,
-            $"/api/mailboxes/{mailboxId}/resync-all");
+            $"/api/mailboxes/{mailboxId}/resync-all") { Content = System.Net.Http.Json.JsonContent.Create(new { password = "app-secret" }) };
         request.Headers.Add("X-CSRF-TOKEN", token);
 
         using var response = await client.SendAsync(request);
@@ -64,15 +63,14 @@ public sealed class ResyncProcessorTests
         var job = await database.SyncJobs.SingleAsync(item => item.Id == jobId);
         Assert.Equal(SyncJobType.ResyncAll, job.Type);
         Assert.Equal(SyncJobStatus.Queued, job.Status);
-        Assert.Equal(owner.Id, job.RequestedByUserId);
+        Assert.Equal(mailboxId, job.MailboxId);
 
         using var foreignClient = factory.CreateHttpsClient();
-        foreignClient.DefaultRequestHeaders.Add("X-Test-User", otherUser.Id);
-        foreignClient.DefaultRequestHeaders.Add("X-Test-Role", "User");
+        factory.Authorize(foreignClient, otherUser.Id);
         var foreignToken = await factory.GetAntiforgeryTokenAsync(foreignClient);
         using var foreignRequest = new HttpRequestMessage(
             HttpMethod.Post,
-            $"/api/mailboxes/{mailboxId}/resync-all");
+            $"/api/mailboxes/{mailboxId}/resync-all") { Content = System.Net.Http.Json.JsonContent.Create(new { password = "app-secret" }) };
         foreignRequest.Headers.Add("X-CSRF-TOKEN", foreignToken);
         using var foreignResponse = await foreignClient.SendAsync(foreignRequest);
         Assert.Equal(HttpStatusCode.NotFound, foreignResponse.StatusCode);
@@ -83,23 +81,22 @@ public sealed class ResyncProcessorTests
     {
         using var factory = new TestWebApplicationFactory();
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
         var (mailboxId, _, _) = await CreateMailboxWithEmailsAsync(factory, owner.Id);
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var queue = new SqlJobQueue(database);
+        var queue = new SqlJobQueue(database, scope.ServiceProvider.GetRequiredService<TransientJobCredentials>());
         var activeJobId = await queue.EnqueueAsync(
             mailboxId,
-            owner.Id,
+            "app-secret",
             SyncJobType.Sync,
             CancellationToken.None);
         using var client = factory.CreateHttpsClient();
-        client.DefaultRequestHeaders.Add("X-Test-User", owner.Id);
-        client.DefaultRequestHeaders.Add("X-Test-Role", "User");
+        factory.Authorize(client, owner.Id);
         var token = await factory.GetAntiforgeryTokenAsync(client);
         using var request = new HttpRequestMessage(
             HttpMethod.Post,
-            $"/api/mailboxes/{mailboxId}/resync-all");
+            $"/api/mailboxes/{mailboxId}/resync-all") { Content = System.Net.Http.Json.JsonContent.Create(new { password = "app-secret" }) };
         request.Headers.Add("X-CSRF-TOKEN", token);
 
         using var response = await client.SendAsync(request);
@@ -129,13 +126,13 @@ public sealed class ResyncProcessorTests
                 }));
         });
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
         var (mailboxId, emailIds, oldCategoryId) = await CreateMailboxWithEmailsAsync(factory, owner.Id);
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var jobId = await scope.ServiceProvider.GetRequiredService<IJobQueue>().EnqueueAsync(
             mailboxId,
-            owner.Id,
+            "app-secret",
             SyncJobType.ResyncAll,
             CancellationToken.None);
         var job = await scope.ServiceProvider.GetRequiredService<IJobQueue>()
@@ -158,23 +155,14 @@ public sealed class ResyncProcessorTests
 
     private static async Task<(Guid MailboxId, Guid[] EmailIds, Guid OldCategoryId)> CreateMailboxWithEmailsAsync(
         TestWebApplicationFactory factory,
-        string ownerUserId,
+        Guid mailboxId,
         int emailCount = 2)
     {
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var protector = scope.ServiceProvider.GetRequiredService<MailboxSecretProtector>();
-        var group = new CategoryGroup { OwnerUserId = ownerUserId, Name = "Support" };
+        var group = new CategoryGroup { MailboxId = mailboxId, Name = "Support" };
         var category = new Category { Name = "Existing", CategoryGroup = group };
-        var mailbox = new Mailbox
-        {
-            OwnerUserId = ownerUserId,
-            Name = "Inbox",
-            Host = "imap.example.test",
-            Port = 993,
-            Username = ownerUserId,
-            EncryptedPassword = protector.Protect("app-secret"),
-        };
+        var mailbox = await database.Mailboxes.SingleAsync(item => item.Id == mailboxId);
         mailbox.GroupAssignments.Add(new MailboxGroupAssignment
         {
             Mailbox = mailbox,
@@ -203,7 +191,7 @@ public sealed class ResyncProcessorTests
             });
         }
 
-        database.AddRange(group, category, mailbox);
+        database.AddRange(group, category);
         database.EmailMessages.AddRange(emails);
         await database.SaveChangesAsync();
         return (mailbox.Id, emails.Select(email => email.Id).ToArray(), category.Id);

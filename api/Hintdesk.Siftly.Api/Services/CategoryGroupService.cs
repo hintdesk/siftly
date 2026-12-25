@@ -7,13 +7,13 @@ namespace Hintdesk.Siftly.Api.Services;
 
 public sealed class CategoryGroupService(
     ApplicationDbContext database,
-    CurrentUser currentUser)
+    CurrentMailbox currentMailbox)
 {
     public async Task<IReadOnlyList<CategoryGroupResponse>> GetGroupsAsync()
     {
-        var ownerUserId = currentUser.RequireUserId();
+        var mailboxId = currentMailbox.RequireMailboxId();
         var groups = await database.CategoryGroups
-            .Where(group => group.OwnerUserId == ownerUserId)
+            .Where(group => group.MailboxId == mailboxId)
             .Include(group => group.Categories)
             .Include(group => group.MailboxAssignments)
             .OrderBy(group => group.Name)
@@ -24,9 +24,9 @@ public sealed class CategoryGroupService(
 
     public async Task<CategoryGroupResponse?> GetGroupAsync(Guid groupId)
     {
-        var ownerUserId = currentUser.RequireUserId();
+        var mailboxId = currentMailbox.RequireMailboxId();
         var group = await database.CategoryGroups
-            .Where(item => item.OwnerUserId == ownerUserId && item.Id == groupId)
+            .Where(item => item.MailboxId == mailboxId && item.Id == groupId)
             .Include(item => item.Categories)
             .Include(item => item.MailboxAssignments)
             .SingleOrDefaultAsync();
@@ -36,9 +36,9 @@ public sealed class CategoryGroupService(
 
     public async Task<bool> GroupNameExistsAsync(string name, Guid? exceptGroupId = null)
     {
-        var ownerUserId = currentUser.RequireUserId();
+        var mailboxId = currentMailbox.RequireMailboxId();
         return await database.CategoryGroups.AnyAsync(group =>
-            group.OwnerUserId == ownerUserId &&
+            group.MailboxId == mailboxId &&
             group.Name == name &&
             group.Id != exceptGroupId);
     }
@@ -47,9 +47,14 @@ public sealed class CategoryGroupService(
     {
         var group = new CategoryGroup
         {
-            OwnerUserId = currentUser.RequireUserId(),
+            MailboxId = currentMailbox.RequireMailboxId(),
             Name = name,
         };
+        group.MailboxAssignments.Add(new MailboxGroupAssignment
+        {
+            MailboxId = group.MailboxId,
+            CategoryGroup = group,
+        });
         database.CategoryGroups.Add(group);
         await database.SaveChangesAsync();
         return ToResponse(group);
@@ -57,9 +62,9 @@ public sealed class CategoryGroupService(
 
     public async Task<bool> UpdateGroupAsync(Guid groupId, string name)
     {
-        var ownerUserId = currentUser.RequireUserId();
+        var mailboxId = currentMailbox.RequireMailboxId();
         var group = await database.CategoryGroups.SingleOrDefaultAsync(item =>
-            item.OwnerUserId == ownerUserId && item.Id == groupId);
+            item.MailboxId == mailboxId && item.Id == groupId);
         if (group is null)
         {
             return false;
@@ -72,9 +77,9 @@ public sealed class CategoryGroupService(
 
     public async Task<bool> DeleteGroupAsync(Guid groupId)
     {
-        var ownerUserId = currentUser.RequireUserId();
+        var mailboxId = currentMailbox.RequireMailboxId();
         var group = await database.CategoryGroups
-            .Where(item => item.OwnerUserId == ownerUserId && item.Id == groupId)
+            .Where(item => item.MailboxId == mailboxId && item.Id == groupId)
             .Include(item => item.Categories)
             .ThenInclude(category => category.EmailLabels)
             .SingleOrDefaultAsync();
@@ -92,12 +97,12 @@ public sealed class CategoryGroupService(
 
     public async Task<bool> CategoryNameExistsAsync(Guid groupId, string name, Guid? exceptCategoryId = null)
     {
-        var ownerUserId = currentUser.RequireUserId();
+        var mailboxId = currentMailbox.RequireMailboxId();
         return await database.Categories.AnyAsync(category =>
             category.CategoryGroupId == groupId &&
             category.Name == name &&
             category.Id != exceptCategoryId &&
-            category.CategoryGroup.OwnerUserId == ownerUserId);
+            category.CategoryGroup.MailboxId == mailboxId);
     }
 
     public async Task<CategoryResponse?> CreateCategoryAsync(
@@ -105,9 +110,9 @@ public sealed class CategoryGroupService(
         string name,
         string? description)
     {
-        var ownerUserId = currentUser.RequireUserId();
+        var mailboxId = currentMailbox.RequireMailboxId();
         var groupExists = await database.CategoryGroups.AnyAsync(group =>
-            group.OwnerUserId == ownerUserId && group.Id == groupId);
+            group.MailboxId == mailboxId && group.Id == groupId);
         if (!groupExists)
         {
             return null;
@@ -130,11 +135,11 @@ public sealed class CategoryGroupService(
         string name,
         string? description)
     {
-        var ownerUserId = currentUser.RequireUserId();
+        var mailboxId = currentMailbox.RequireMailboxId();
         var category = await database.Categories.SingleOrDefaultAsync(item =>
             item.Id == categoryId &&
             item.CategoryGroupId == groupId &&
-            item.CategoryGroup.OwnerUserId == ownerUserId);
+            item.CategoryGroup.MailboxId == mailboxId);
         if (category is null)
         {
             return false;
@@ -148,12 +153,12 @@ public sealed class CategoryGroupService(
 
     public async Task<bool> DeleteCategoryAsync(Guid groupId, Guid categoryId)
     {
-        var ownerUserId = currentUser.RequireUserId();
+        var mailboxId = currentMailbox.RequireMailboxId();
         var category = await database.Categories
             .Where(item =>
                 item.Id == categoryId &&
                 item.CategoryGroupId == groupId &&
-                item.CategoryGroup.OwnerUserId == ownerUserId)
+                item.CategoryGroup.MailboxId == mailboxId)
             .Include(item => item.EmailLabels)
             .SingleOrDefaultAsync();
         if (category is null)
@@ -169,11 +174,14 @@ public sealed class CategoryGroupService(
 
     public async Task<bool> AssignGroupToMailboxAsync(Guid groupId, Guid mailboxId)
     {
-        var ownerUserId = currentUser.RequireUserId();
+        if (mailboxId != currentMailbox.RequireMailboxId())
+        {
+            return false;
+        }
         var groupOwned = await database.CategoryGroups.AnyAsync(group =>
-            group.Id == groupId && group.OwnerUserId == ownerUserId);
+            group.Id == groupId && group.MailboxId == mailboxId);
         var mailboxOwned = await database.Mailboxes.AnyAsync(mailbox =>
-            mailbox.Id == mailboxId && mailbox.OwnerUserId == ownerUserId);
+            mailbox.Id == mailboxId);
         if (!groupOwned || !mailboxOwned)
         {
             return false;
@@ -195,13 +203,15 @@ public sealed class CategoryGroupService(
 
     public async Task<bool> RemoveGroupFromMailboxAsync(Guid groupId, Guid mailboxId)
     {
-        var ownerUserId = currentUser.RequireUserId();
+        if (mailboxId != currentMailbox.RequireMailboxId())
+        {
+            return false;
+        }
         var assignment = await database.MailboxGroupAssignments
             .Where(item =>
                 item.MailboxId == mailboxId &&
                 item.CategoryGroupId == groupId &&
-                item.Mailbox.OwnerUserId == ownerUserId &&
-                item.CategoryGroup.OwnerUserId == ownerUserId)
+                item.CategoryGroup.MailboxId == mailboxId)
             .SingleOrDefaultAsync();
         if (assignment is null)
         {

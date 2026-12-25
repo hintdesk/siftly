@@ -8,6 +8,7 @@ public interface ISyncJobHandler
 
     Task ExecuteAsync(
         SyncJob job,
+        string password,
         Func<int, int?, CancellationToken, Task> reportProgress,
         CancellationToken cancellationToken);
 }

@@ -4,8 +4,23 @@ This project was generated using [Angular CLI](https://github.com/angular/angula
 
 ## Category dashboard
 
-Select a mailbox and then a category to see its classified emails. Messages
-are ordered newest first and displayed 10 per page.
+Unlock a mailbox and then select a category to see its classified emails. Messages
+are ordered newest first and displayed 10 per page. Long messages show up to
+200 characters; select "Show more" to read the full text.
+
+## Mailbox sessions
+
+The landing page lists configured mailbox names. Connect a mailbox or unlock
+one with its IMAP password to access its dashboard, categories and Foundry
+settings. The password and mailbox bearer token stay only in this tab's
+memory; locking the mailbox, refreshing or closing the tab clears them.
+After eight hours without a successful authenticated response, the session
+expires and its credentials are cleared. Successful API responses can refresh
+the in-memory token; an expired session requires unlocking again. You can edit
+the connection using the unlocked password, or permanently delete the mailbox
+and its imported data after confirmation. Deletion is blocked while a job runs.
+Sync and initial import jobs continue on the server after the tab closes,
+although their progress is no longer shown in that tab.
 
 ## Development server
 

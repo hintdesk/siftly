@@ -106,4 +106,23 @@ describe('JobStatus', () => {
     expect(fixture.nativeElement.textContent).toContain('Failed');
     expect(fixture.nativeElement.textContent).toContain('Classification service unavailable.');
   });
+
+  it('allows retrying a failed status request without starting a new job', async () => {
+    const fixture = TestBed.createComponent(JobStatus);
+    fixture.componentRef.setInput('jobId', 'job-3');
+    fixture.detectChanges();
+    await vi.advanceTimersByTimeAsync(0);
+    http.expectOne(`${apiBaseUrl}/sync-jobs/job-3`).flush(null, { status: 500, statusText: 'Error' });
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Unable to load job status.');
+    (fixture.nativeElement.querySelector('button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await vi.advanceTimersByTimeAsync(0);
+    http.expectOne(`${apiBaseUrl}/sync-jobs/job-3`).flush({
+      id: 'job-3', mailboxId: 'mailbox-1', type: 1, status: 2, completedItems: 1,
+      totalItems: 1, createdAt: '', startedAt: null, completedAt: null, errorSummary: null,
+    });
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Succeeded');
+  });
 });

@@ -5,9 +5,34 @@ import { Subscription } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { getApiErrorMessage } from '../../core/api/api-error';
 import {
-  CategoryEmailPage, DashboardApiService, MailboxCategoryCount, MailboxCategoryDashboard,
+  CategoryEmail, DashboardApiService, MailboxCategoryCount, MailboxCategoryDashboard,
 } from '../../core/api/dashboard-api.service';
 import { Mailbox, MailboxApiService } from '../../core/api/mailbox-api.service';
+import { MailboxSessionService } from '../../core/auth/mailbox-session.service';
+
+interface EmailWithPreview extends CategoryEmail {
+  preview: string;
+}
+
+interface EmailPageWithPreviews {
+  totalCount: number;
+  emails: EmailWithPreview[];
+}
+
+function emailPreview(body: string): string {
+  let preview = '';
+  let characterCount = 0;
+  for (const character of body) {
+    characterCount++;
+    if (characterCount > 200) {
+      return `${preview}…`;
+    }
+    if (characterCount < 200) {
+      preview += character;
+    }
+  }
+  return body;
+}
 
 @Component({
   imports: [DatePipe, FormsModule],
@@ -18,7 +43,7 @@ import { Mailbox, MailboxApiService } from '../../core/api/mailbox-api.service';
         <p class="text-sm font-semibold text-teal-700">Mailbox intelligence</p>
         <h1 class="mt-2 text-3xl font-semibold tracking-tight text-slate-950">Category dashboard</h1>
         <p class="mt-3 max-w-2xl text-slate-600">
-          Select one of your mailboxes to see how its messages are classified.
+          See how this mailbox's messages are classified.
         </p>
       </div>
 
@@ -27,25 +52,6 @@ import { Mailbox, MailboxApiService } from '../../core/api/mailbox-api.service';
           {{ errorMessage() }}
         </p>
       }
-
-      <div class="mt-8 max-w-xl">
-        <label class="mb-2 block text-sm font-medium text-slate-800" for="dashboard-mailbox">
-          Mailbox
-        </label>
-        <select
-          class="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-slate-950 focus:border-teal-600 focus:outline-none focus:ring-4 focus:ring-teal-600/10"
-          id="dashboard-mailbox"
-          name="mailboxId"
-          [(ngModel)]="selectedMailboxId"
-          (ngModelChange)="selectMailbox($event)"
-          [disabled]="loadingMailboxes() || mailboxes().length === 0"
-        >
-          <option value="">Select a mailbox</option>
-          @for (mailbox of mailboxes(); track mailbox.id) {
-            <option [value]="mailbox.id">{{ mailbox.name }}</option>
-          }
-        </select>
-      </div>
 
       @if (loadingMailboxes()) {
         <p class="mt-6 text-sm text-slate-600" role="status">Loading mailboxes…</p>
@@ -119,7 +125,16 @@ import { Mailbox, MailboxApiService } from '../../core/api/mailbox-api.service';
                         </time>
                       </div>
                       <p class="mt-1 break-all text-sm text-slate-600">{{ email.sender }}</p>
-                      <p class="mt-3 whitespace-pre-wrap break-words text-sm text-slate-800">{{ email.textBody }}</p>
+                      <p class="mt-3 whitespace-pre-wrap break-words text-sm text-slate-800"
+                        [id]="'email-body-' + email.id">{{ expandedEmailIds().has(email.id) ? email.textBody : email.preview }}</p>
+                      @if (email.preview !== email.textBody) {
+                        <button type="button" class="mt-2 text-sm font-medium text-teal-700 underline"
+                          [attr.aria-expanded]="expandedEmailIds().has(email.id)"
+                          [attr.aria-controls]="'email-body-' + email.id"
+                          (click)="toggleEmail(email.id)">
+                          {{ expandedEmailIds().has(email.id) ? 'Show less' : 'Show more' }}
+                        </button>
+                      }
                     </li>
                   }
                 </ul>
@@ -141,6 +156,7 @@ import { Mailbox, MailboxApiService } from '../../core/api/mailbox-api.service';
 export class Dashboard implements OnInit, OnDestroy {
   private readonly mailboxApi = inject(MailboxApiService);
   private readonly dashboardApi = inject(DashboardApiService);
+  private readonly session = inject(MailboxSessionService);
   private readonly destroyRef = inject(DestroyRef);
 
   mailboxes = signal<Mailbox[]>([]);
@@ -149,7 +165,8 @@ export class Dashboard implements OnInit, OnDestroy {
   loadingDashboard = signal(false);
   errorMessage = signal('');
   selectedCategory = signal<MailboxCategoryCount | null>(null);
-  emailPage = signal<CategoryEmailPage | null>(null);
+  emailPage = signal<EmailPageWithPreviews | null>(null);
+  expandedEmailIds = signal<ReadonlySet<string>>(new Set());
   emailPageNumber = signal(1);
   loadingEmails = signal(false);
   emailError = signal('');
@@ -159,10 +176,16 @@ export class Dashboard implements OnInit, OnDestroy {
   private emailRequest: Subscription | null = null;
 
   ngOnInit(): void {
-    this.mailboxApi.listMailboxes().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (mailboxes) => {
-        this.mailboxes.set(mailboxes);
+    const id = this.session.mailboxId();
+    if (!id) {
+      this.loadingMailboxes.set(false);
+      return;
+    }
+    this.mailboxApi.getMailbox(id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (mailbox) => {
+        this.mailboxes.set([mailbox]);
         this.loadingMailboxes.set(false);
+        this.selectMailbox(mailbox.id);
       },
       error: (error: unknown) => {
         this.loadingMailboxes.set(false);
@@ -184,6 +207,7 @@ export class Dashboard implements OnInit, OnDestroy {
     this.emailRequest = null;
     this.selectedCategory.set(null);
     this.emailPage.set(null);
+    this.expandedEmailIds.set(new Set());
     this.loadingEmails.set(false);
     this.emailError.set('');
     this.dashboard.set(null);
@@ -222,13 +246,17 @@ export class Dashboard implements OnInit, OnDestroy {
     this.emailRequest?.unsubscribe();
     this.emailPageNumber.set(page);
     this.emailPage.set(null);
+    this.expandedEmailIds.set(new Set());
     this.emailError.set('');
     this.loadingEmails.set(true);
     this.emailRequest = this.dashboardApi.getCategoryEmails(this.selectedMailboxId, category.categoryId, page)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
-          this.emailPage.set(result);
+          this.emailPage.set({
+            totalCount: result.totalCount,
+            emails: result.emails.map((email) => ({ ...email, preview: emailPreview(email.textBody) })),
+          });
           this.loadingEmails.set(false);
         },
         error: (error: unknown) => {
@@ -236,6 +264,18 @@ export class Dashboard implements OnInit, OnDestroy {
           this.emailError.set(getApiErrorMessage(error, 'Unable to load category emails.'));
         },
       });
+  }
+
+  toggleEmail(emailId: string): void {
+    this.expandedEmailIds.update((ids) => {
+      const updated = new Set(ids);
+      if (updated.has(emailId)) {
+        updated.delete(emailId);
+      } else {
+        updated.add(emailId);
+      }
+      return updated;
+    });
   }
 
   totalPages(): number {

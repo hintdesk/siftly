@@ -6,7 +6,7 @@ namespace Hintdesk.Siftly.Api.Services;
 
 public sealed class DashboardService(
     ApplicationDbContext database,
-    CurrentUser currentUser)
+    CurrentMailbox currentMailbox)
 {
     public async Task<CategoryEmailPage?> GetCategoryEmailsAsync(
         Guid mailboxId,
@@ -14,12 +14,15 @@ public sealed class DashboardService(
         int page,
         CancellationToken cancellationToken)
     {
-        var ownerUserId = currentUser.RequireUserId();
+        if (currentMailbox.RequireMailboxId() != mailboxId)
+        {
+            return null;
+        }
         var mailboxExists = await database.Mailboxes.AnyAsync(
-            mailbox => mailbox.Id == mailboxId && mailbox.OwnerUserId == ownerUserId,
+            mailbox => mailbox.Id == mailboxId,
             cancellationToken);
         var categoryExists = await database.Categories.AnyAsync(
-            category => category.Id == categoryId && category.CategoryGroup.OwnerUserId == ownerUserId,
+            category => category.Id == categoryId && category.CategoryGroup.MailboxId == mailboxId,
             cancellationToken);
         if (!mailboxExists || !categoryExists)
         {
@@ -29,8 +32,7 @@ public sealed class DashboardService(
         var labels = database.EmailLabels.AsNoTracking().Where(label =>
             label.CategoryId == categoryId &&
             label.EmailMessage.MailboxId == mailboxId &&
-            label.EmailMessage.Mailbox.OwnerUserId == ownerUserId &&
-            label.Category.CategoryGroup.OwnerUserId == ownerUserId);
+            label.Category.CategoryGroup.MailboxId == mailboxId);
         var totalCount = await labels.CountAsync(cancellationToken);
         var emails = await labels
             .OrderByDescending(label => label.EmailMessage.ReceivedAt)
@@ -51,10 +53,13 @@ public sealed class DashboardService(
         Guid mailboxId,
         CancellationToken cancellationToken)
     {
-        var ownerUserId = currentUser.RequireUserId();
+        if (currentMailbox.RequireMailboxId() != mailboxId)
+        {
+            return null;
+        }
         var mailbox = await database.Mailboxes
             .AsNoTracking()
-            .Where(item => item.Id == mailboxId && item.OwnerUserId == ownerUserId)
+            .Where(item => item.Id == mailboxId)
             .Select(item => new
             {
                 item.Id,
@@ -70,8 +75,7 @@ public sealed class DashboardService(
             .AsNoTracking()
             .Where(label =>
                 label.EmailMessage.MailboxId == mailbox.Id &&
-                label.EmailMessage.Mailbox.OwnerUserId == ownerUserId &&
-                label.Category.CategoryGroup.OwnerUserId == ownerUserId)
+                label.Category.CategoryGroup.MailboxId == mailboxId)
             .GroupBy(label => new
             {
                 label.CategoryId,
@@ -87,8 +91,7 @@ public sealed class DashboardService(
             .AsNoTracking()
             .Where(assignment =>
                 assignment.MailboxId == mailbox.Id &&
-                assignment.Mailbox.OwnerUserId == ownerUserId &&
-                assignment.CategoryGroup.OwnerUserId == ownerUserId)
+                assignment.CategoryGroup.MailboxId == mailboxId)
             .SelectMany(assignment => assignment.CategoryGroup.Categories)
             .Select(category => new MailboxCategoryCount(category.Id, category.Name, 0))
             .ToListAsync(cancellationToken);

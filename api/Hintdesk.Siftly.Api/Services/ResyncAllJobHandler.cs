@@ -8,6 +8,7 @@ public sealed class ResyncAllJobHandler(ResyncProcessor processor) : ISyncJobHan
 
     public Task ExecuteAsync(
         SyncJob job,
+        string password,
         Func<int, int?, CancellationToken, Task> reportProgress,
         CancellationToken cancellationToken) =>
         processor.ProcessAsync(job, reportProgress, cancellationToken);

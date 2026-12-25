@@ -1,238 +1,235 @@
 import { provideHttpClient, withInterceptors } from '@angular/common/http';
-import { provideHttpClientTesting, HttpTestingController } from '@angular/common/http/testing';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
-import { RouterTestingHarness } from '@angular/router/testing';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { API_BASE_URL, apiInterceptor } from '../../core/api/api.config';
-import { AuthService } from '../../core/auth/auth.service';
-import { MailboxApiService } from '../../core/api/mailbox-api.service';
-import { routes } from '../../app.routes';
-import { Mailboxes } from './mailboxes';
+import { provideRouter, Router } from '@angular/router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { apiInterceptor } from '../../core/api/api.config';
+import { MailboxSessionService } from '../../core/auth/mailbox-session.service';
+import { Mailboxes, MailboxWorkspace } from './mailboxes';
 
-describe('Mailboxes', () => {
-  const apiBaseUrl = 'https://localhost:7041/api';
+describe('Mailbox landing', () => {
   let http: HttpTestingController;
-
   beforeEach(() => {
-    TestBed.configureTestingModule({
-      providers: [
-        provideRouter(routes),
-        provideHttpClient(withInterceptors([apiInterceptor])),
-        provideHttpClientTesting(),
-        { provide: API_BASE_URL, useValue: apiBaseUrl },
-      ],
-    });
+    TestBed.configureTestingModule({ providers: [
+      provideRouter([]), provideHttpClient(withInterceptors([apiInterceptor])), provideHttpClientTesting(),
+      { provide: Router, useValue: { navigateByUrl: vi.fn().mockResolvedValue(true) } },
+    ] });
     http = TestBed.inject(HttpTestingController);
-    TestBed.inject(AuthService).currentUser.set({
-      id: 'user-1',
-      username: 'user',
-      displayName: 'User',
-      roles: ['User'],
-    });
   });
-
   afterEach(() => http.verify());
 
-  it('creates a mailbox with assigned groups and displays its initial job inline', async () => {
-    const harness = await RouterTestingHarness.create();
-    await harness.navigateByUrl('/mailboxes');
-    http.expectOne(`${apiBaseUrl}/mailboxes`).flush([]);
-    http.expectOne(`${apiBaseUrl}/category-groups`).flush([
-      {
-        id: 'group-1',
-        name: 'Operations',
-        createdAt: '2026-12-23T00:00:00Z',
-        categories: [],
-        mailboxIds: [],
-      },
-    ]);
-    harness.detectChanges();
+  it('lists public mailboxes and unlocks the selected mailbox', () => {
+    const fixture = TestBed.createComponent(Mailboxes);
+    fixture.detectChanges();
+    http.expectOne('/api/mailboxes/public').flush([{ id: 'm1', name: 'Work' }]);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Work');
+    fixture.componentInstance.selectMailbox('m1');
+    fixture.componentInstance.unlockPassword = 'secret';
+    fixture.componentInstance.unlock();
+    http.expectOne('/api/antiforgery').flush({ requestToken: 'csrf' });
+    const request = http.expectOne('/api/mailboxes/m1/unlock');
+    expect(request.request.body).toEqual({ password: 'secret' });
+    request.flush({ token: 'token' });
+    expect(TestBed.inject(MailboxSessionService).credentialsFor('m1')).toEqual({ token: 'token', password: 'secret' });
+    expect(fixture.componentInstance.unlockPassword).toBe('');
+  });
 
-    const component = harness.routeDebugElement?.componentInstance as Mailboxes;
-    component.name = 'Work';
-    component.host = 'imap.example.test';
-    component.port = 993;
-    component.username = 'user@example.test';
-    component.password = 'MailboxSecret123!';
-    component.selectedGroupIds = ['group-1'];
-    component.createMailbox();
+  it('establishes a session from creation and starts initial job tracking', () => {
+    const fixture = TestBed.createComponent(Mailboxes);
+    fixture.detectChanges();
+    http.expectOne('/api/mailboxes/public').flush([]);
+    Object.assign(fixture.componentInstance, { name: 'Work', host: 'imap.example', port: 993, username: 'user', password: 'secret' });
+    fixture.componentInstance.createMailbox();
+    http.expectOne('/api/antiforgery').flush({ requestToken: 'csrf' });
+    const request = http.expectOne('/api/mailboxes');
+    expect(request.request.body).toEqual({ name: 'Work', host: 'imap.example', port: 993, username: 'user', password: 'secret', categoryGroupIds: [] });
+    request.flush({ mailbox: { id: 'm1', name: 'Work' }, token: 'token', initialJobId: 'job1' });
+    expect(TestBed.inject(MailboxSessionService).credentialsFor('m1')).toEqual({ token: 'token', password: 'secret' });
+    expect(fixture.componentInstance.password).toBe('');
+  });
 
-    http.expectOne(`${apiBaseUrl}/auth/antiforgery`).flush({ requestToken: 'csrf-token' });
-    const request = http.expectOne(`${apiBaseUrl}/mailboxes`);
-    expect(request.request.method).toBe('POST');
+  it('displays an unlock error without retaining the password', () => {
+    const fixture = TestBed.createComponent(Mailboxes);
+    fixture.detectChanges();
+    http.expectOne('/api/mailboxes/public').flush([{ id: 'm1', name: 'Work' }]);
+    fixture.componentInstance.selectMailbox('m1');
+    fixture.componentInstance.unlockPassword = 'bad';
+    fixture.componentInstance.unlock();
+    http.expectOne('/api/antiforgery').flush({ requestToken: 'csrf' });
+    http.expectOne('/api/mailboxes/m1/unlock').flush(null, { status: 401, statusText: 'Unauthorized' });
+    expect(fixture.componentInstance.errorMessage()).toBeTruthy();
+    expect(fixture.componentInstance.unlockPassword).toBe('');
+    expect(TestBed.inject(MailboxSessionService).mailboxId()).toBeNull();
+  });
+
+  it('does not reopen a session if locked while creation is pending', () => {
+    const fixture = TestBed.createComponent(Mailboxes);
+    fixture.detectChanges();
+    http.expectOne('/api/mailboxes/public').flush([]);
+    Object.assign(fixture.componentInstance, { name: 'Work', host: 'imap.example', port: 993, username: 'user', password: 'secret' });
+    fixture.componentInstance.createMailbox();
+    http.expectOne('/api/antiforgery').flush({ requestToken: 'csrf' });
+    const request = http.expectOne('/api/mailboxes');
+    TestBed.inject(MailboxSessionService).lock();
+    request.flush({ mailbox: { id: 'm1', name: 'Work' }, token: 'token', initialJobId: 'job1' });
+    expect(TestBed.inject(MailboxSessionService).mailboxId()).toBeNull();
+  });
+
+  it('sends the in-memory password and bearer token when starting sync jobs', () => {
+    TestBed.inject(MailboxSessionService).establish('m1', 'secret', 'token');
+    const fixture = TestBed.createComponent(MailboxWorkspace);
+    fixture.detectChanges();
+    http.expectOne('/api/mailboxes/m1').flush({ id: 'm1', name: 'Work', categoryGroupIds: [] });
+    http.expectOne('/api/category-groups').flush([]);
+    fixture.componentInstance.startJob(false);
+    http.expectOne('/api/antiforgery').flush({ requestToken: 'csrf' });
+    const request = http.expectOne('/api/mailboxes/m1/sync');
+    expect(request.request.body).toEqual({ password: 'secret' });
+    expect(request.request.headers.get('Authorization')).toBe('Bearer token');
+    request.flush({ jobId: 'job1' });
+    expect(TestBed.inject(MailboxSessionService).jobId()).toBe('job1');
+  });
+
+  it('resyncs with the password and assigns groups to the unlocked mailbox', () => {
+    TestBed.inject(MailboxSessionService).establish('m1', 'secret', 'token');
+    const fixture = TestBed.createComponent(MailboxWorkspace);
+    fixture.detectChanges();
+    http.expectOne('/api/mailboxes/m1').flush({ id: 'm1', name: 'Work', categoryGroupIds: [] });
+    http.expectOne('/api/category-groups').flush([{ id: 'g1', name: 'Invoices', categories: [], mailboxIds: [] }]);
+    fixture.detectChanges();
+    const checkbox = fixture.nativeElement.querySelector('input[type=checkbox]') as HTMLInputElement;
+    checkbox.click();
+    http.expectOne('/api/antiforgery').flush({ requestToken: 'csrf' });
+    const assignment = http.expectOne('/api/category-groups/g1/mailboxes/m1');
+    expect(assignment.request.headers.get('Authorization')).toBe('Bearer token');
+    assignment.flush(null);
+    expect(fixture.componentInstance.mailbox()?.categoryGroupIds).toEqual(['g1']);
+    fixture.componentInstance.startJob(true);
+    const resync = http.expectOne('/api/mailboxes/m1/resync-all');
+    expect(resync.request.body).toEqual({ password: 'secret' });
+    resync.flush({ jobId: 'job2' });
+    expect(TestBed.inject(MailboxSessionService).jobId()).toBe('job2');
+  });
+
+  it('updates connection details using the session password and preserves group assignments', async () => {
+    TestBed.inject(MailboxSessionService).establish('m1', 'secret', 'token');
+    const fixture = TestBed.createComponent(MailboxWorkspace);
+    fixture.detectChanges();
+    http.expectOne('/api/mailboxes/m1').flush({
+      id: 'm1', name: 'Work', host: 'imap.old', port: 993, username: 'user', categoryGroupIds: ['g1'],
+    });
+    http.expectOne('/api/category-groups').flush([]);
+    fixture.detectChanges();
+    (fixture.nativeElement.querySelector('#edit-mailbox') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const host = fixture.nativeElement.querySelector('#edit-host') as HTMLInputElement;
+    host.value = 'imap.new';
+    host.dispatchEvent(new Event('input'));
+    fixture.nativeElement.querySelector('#edit-mailbox-form').dispatchEvent(new Event('submit'));
+    http.expectOne('/api/antiforgery').flush({ requestToken: 'csrf' });
+    const request = http.expectOne('/api/mailboxes/m1');
+    expect(request.request.method).toBe('PUT');
+    expect(request.request.headers.get('Authorization')).toBe('Bearer token');
     expect(request.request.body).toEqual({
-      name: 'Work',
-      host: 'imap.example.test',
-      port: 993,
-      username: 'user@example.test',
-      password: 'MailboxSecret123!',
-      categoryGroupIds: ['group-1'],
+      name: 'Work', host: 'imap.new', port: 993, username: 'user', password: 'secret', categoryGroupIds: ['g1'],
     });
-    request.flush(
-      {
-        mailbox: {
-          id: 'mailbox-1',
-          name: 'Work',
-          host: 'imap.example.test',
-          port: 993,
-          username: 'user@example.test',
-          categoryGroupIds: ['group-1'],
-        },
-        initialJobId: 'job-1',
-      },
-      { status: 202, statusText: 'Accepted' },
-    );
-    harness.detectChanges();
+    request.flush(null, { status: 204, statusText: 'No Content' });
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('imap.new');
+  });
 
-    expect(component.password).toBe('');
-    expect(harness.routeNativeElement?.textContent).toContain('Work');
-    expect(harness.routeNativeElement?.textContent).toContain('Connect mailbox');
-    expect(component.jobIdForMailbox('mailbox-1')).toBe('job-1');
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    const initialJobRequest = http.expectOne(`${apiBaseUrl}/sync-jobs/job-1`);
-    initialJobRequest.flush({
-      id: 'job-1',
-      mailboxId: 'mailbox-1',
-      type: 0,
-      status: 0,
-      completedItems: 0,
-      totalItems: 10,
-      createdAt: '2026-12-23T00:00:00Z',
-      startedAt: null,
-      completedAt: null,
-      errorSummary: null,
+  it('displays validation failures without changing connection details', () => {
+    TestBed.inject(MailboxSessionService).establish('m1', 'secret', 'token');
+    const fixture = TestBed.createComponent(MailboxWorkspace);
+    fixture.detectChanges();
+    http.expectOne('/api/mailboxes/m1').flush({
+      id: 'm1', name: 'Work', host: 'imap.old', port: 993, username: 'user', categoryGroupIds: [],
     });
-    harness.detectChanges();
-
-    expect(harness.routeNativeElement?.textContent).toContain('Queued');
-    const buttons = Array.from(harness.routeNativeElement?.querySelectorAll('button') ?? []);
-    expect(buttons.find((button) => button.textContent?.includes('Sync'))?.disabled).toBe(true);
-    expect(buttons.find((button) => button.textContent?.includes('Resync all'))?.disabled).toBe(true);
+    http.expectOne('/api/category-groups').flush([]);
+    fixture.detectChanges();
+    (fixture.nativeElement.querySelector('#edit-mailbox') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    fixture.nativeElement.querySelector('#edit-mailbox-form').dispatchEvent(new Event('submit'));
+    http.expectOne('/api/antiforgery').flush({ requestToken: 'csrf' });
+    http.expectOne('/api/mailboxes/m1').flush({ error: 'Unable to connect to the mailbox using TLS.' },
+      { status: 400, statusText: 'Bad Request' });
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Unable to connect to the mailbox using TLS.');
+    expect(fixture.componentInstance.mailbox()?.host).toBe('imap.old');
   });
 
-  it('uses the mailbox Sync and Resync-all endpoints to enqueue jobs', async () => {
-    const mailboxApi = TestBed.inject(MailboxApiService);
-
-    mailboxApi.sync('mailbox-1').subscribe();
-    http.expectOne(`${apiBaseUrl}/auth/antiforgery`).flush({ requestToken: 'csrf-token' });
-    const syncRequest = http.expectOne(`${apiBaseUrl}/mailboxes/mailbox-1/sync`);
-    expect(syncRequest.request.method).toBe('POST');
-    syncRequest.flush({ jobId: 'sync-job' }, { status: 202, statusText: 'Accepted' });
-
-    mailboxApi.resyncAll('mailbox-1').subscribe();
-    const resyncRequest = http.expectOne(`${apiBaseUrl}/mailboxes/mailbox-1/resync-all`);
-    expect(resyncRequest.request.method).toBe('POST');
-    resyncRequest.flush({ jobId: 'resync-job' }, { status: 202, statusText: 'Accepted' });
+  it('requires explicit deletion confirmation and locks the mailbox on success', () => {
+    const session = TestBed.inject(MailboxSessionService);
+    session.establish('m1', 'secret', 'token');
+    const fixture = TestBed.createComponent(MailboxWorkspace);
+    fixture.detectChanges();
+    http.expectOne('/api/mailboxes/m1').flush({
+      id: 'm1', name: 'Work', host: 'imap.old', port: 993, username: 'user', categoryGroupIds: [],
+    });
+    http.expectOne('/api/category-groups').flush([]);
+    fixture.detectChanges();
+    (fixture.nativeElement.querySelector('#delete-mailbox') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    http.expectNone('/api/mailboxes/m1');
+    expect(fixture.nativeElement.textContent).toContain('Permanently');
+    const cancel = Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)
+      .find((button) => button.textContent?.trim() === 'Cancel')!;
+    cancel.click();
+    fixture.detectChanges();
+    http.expectNone('/api/mailboxes/m1');
+    (fixture.nativeElement.querySelector('#delete-mailbox') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    (fixture.nativeElement.querySelector('#confirm-delete-mailbox') as HTMLButtonElement).click();
+    http.expectOne('/api/antiforgery').flush({ requestToken: 'csrf' });
+    const request = http.expectOne('/api/mailboxes/m1');
+    expect(request.request.method).toBe('DELETE');
+    expect(request.request.headers.get('Authorization')).toBe('Bearer token');
+    request.flush(null, { status: 204, statusText: 'No Content' });
+    expect(session.mailboxId()).toBeNull();
+    expect(TestBed.inject(Router).navigateByUrl).toHaveBeenCalledWith('/');
   });
 
-  it('updates an existing mailbox group assignment after the API confirms it', async () => {
-    const harness = await RouterTestingHarness.create();
-    await harness.navigateByUrl('/mailboxes');
-    http.expectOne(`${apiBaseUrl}/mailboxes`).flush([
-      {
-        id: 'mailbox-1',
-        name: 'Work',
-        host: 'imap.example.test',
-        port: 993,
-        username: 'user@example.test',
-        categoryGroupIds: [],
-      },
-    ]);
-    http.expectOne(`${apiBaseUrl}/category-groups`).flush([
-      {
-        id: 'group-1',
-        name: 'Operations',
-        createdAt: '2026-12-23T00:00:00Z',
-        categories: [],
-        mailboxIds: [],
-      },
-    ]);
-    harness.detectChanges();
-
-    const assignmentCheckbox =
-      harness.routeNativeElement?.querySelector<HTMLInputElement>('article input[type="checkbox"]');
-    expect(assignmentCheckbox).not.toBeNull();
-    assignmentCheckbox!.checked = true;
-    assignmentCheckbox!.dispatchEvent(new Event('change', { bubbles: true }));
-
-    http.expectOne(`${apiBaseUrl}/auth/antiforgery`).flush({ requestToken: 'csrf-token' });
-    const assignmentRequest = http.expectOne(
-      `${apiBaseUrl}/category-groups/group-1/mailboxes/mailbox-1`,
-    );
-    expect(assignmentRequest.request.method).toBe('POST');
-    assignmentRequest.flush(null, { status: 204, statusText: 'No Content' });
-    harness.detectChanges();
-
-    const component = harness.routeDebugElement?.componentInstance as Mailboxes;
-    expect(component.mailboxes()[0].categoryGroupIds).toEqual(['group-1']);
+  it('keeps the session after a delete conflict and shows the reason', () => {
+    const session = TestBed.inject(MailboxSessionService);
+    session.establish('m1', 'secret', 'token');
+    const fixture = TestBed.createComponent(MailboxWorkspace);
+    fixture.detectChanges();
+    http.expectOne('/api/mailboxes/m1').flush({
+      id: 'm1', name: 'Work', host: 'imap.old', port: 993, username: 'user', categoryGroupIds: [],
+    });
+    http.expectOne('/api/category-groups').flush([]);
+    fixture.detectChanges();
+    (fixture.nativeElement.querySelector('#delete-mailbox') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    (fixture.nativeElement.querySelector('#confirm-delete-mailbox') as HTMLButtonElement).click();
+    http.expectOne('/api/antiforgery').flush({ requestToken: 'csrf' });
+    http.expectOne('/api/mailboxes/m1').flush({ error: 'Wait for the mailbox job to finish before deleting it.' },
+      { status: 409, statusText: 'Conflict' });
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Wait for the mailbox job to finish');
+    expect(session.mailboxId()).toBe('m1');
   });
 
-  it('clears the submitted mailbox password when the connection test fails', async () => {
-    const harness = await RouterTestingHarness.create();
-    await harness.navigateByUrl('/mailboxes');
-    http.expectOne(`${apiBaseUrl}/mailboxes`).flush([]);
-    http.expectOne(`${apiBaseUrl}/category-groups`).flush([]);
-    harness.detectChanges();
-
-    const component = harness.routeDebugElement?.componentInstance as Mailboxes;
-    component.name = 'Work';
-    component.host = 'imap.example.test';
-    component.username = 'user@example.test';
-    component.password = 'MailboxSecret123!';
-    component.createMailbox();
-
-    http.expectOne(`${apiBaseUrl}/auth/antiforgery`).flush({ requestToken: 'csrf-token' });
-    http.expectOne(`${apiBaseUrl}/mailboxes`).flush(
-      { error: 'Unable to connect to the mailbox using TLS.' },
-      { status: 400, statusText: 'Bad Request' },
-    );
-
-    expect(component.password).toBe('');
-    expect(component.errorMessage()).toContain('Unable to connect to the mailbox using TLS.');
-  });
-
-  it('keeps another mailbox locked while concurrent job requests are being accepted', async () => {
-    const harness = await RouterTestingHarness.create();
-    await harness.navigateByUrl('/mailboxes');
-    http.expectOne(`${apiBaseUrl}/mailboxes`).flush([
-      {
-        id: 'mailbox-1',
-        name: 'Work',
-        host: 'imap.example.test',
-        port: 993,
-        username: 'one@example.test',
-        categoryGroupIds: [],
-      },
-      {
-        id: 'mailbox-2',
-        name: 'Personal',
-        host: 'imap.example.test',
-        port: 993,
-        username: 'two@example.test',
-        categoryGroupIds: [],
-      },
-    ]);
-    http.expectOne(`${apiBaseUrl}/category-groups`).flush([]);
-    harness.detectChanges();
-
-    const component = harness.routeDebugElement?.componentInstance as Mailboxes;
-    component.syncMailbox('mailbox-1');
-    component.resyncAll('mailbox-2');
-    http.expectOne(`${apiBaseUrl}/auth/antiforgery`).flush({ requestToken: 'csrf-token' });
-
-    http.expectOne(`${apiBaseUrl}/mailboxes/mailbox-1/sync`).flush(
-      { jobId: 'job-1' },
-      { status: 202, statusText: 'Accepted' },
-    );
-    expect(component.isBusy('mailbox-2')).toBe(true);
-
-    http.expectOne(`${apiBaseUrl}/mailboxes/mailbox-2/resync-all`).flush(
-      { jobId: 'job-2' },
-      { status: 202, statusText: 'Accepted' },
-    );
-    expect(component.isBusy('mailbox-1')).toBe(true);
-    expect(component.isBusy('mailbox-2')).toBe(true);
+  it('does not lock a newly opened session when an old deletion completes', () => {
+    const session = TestBed.inject(MailboxSessionService);
+    session.establish('m1', 'first', 'token');
+    const fixture = TestBed.createComponent(MailboxWorkspace);
+    fixture.detectChanges();
+    http.expectOne('/api/mailboxes/m1').flush({
+      id: 'm1', name: 'Work', host: 'imap.old', port: 993, username: 'user', categoryGroupIds: [],
+    });
+    http.expectOne('/api/category-groups').flush([]);
+    fixture.detectChanges();
+    (fixture.nativeElement.querySelector('#delete-mailbox') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    (fixture.nativeElement.querySelector('#confirm-delete-mailbox') as HTMLButtonElement).click();
+    http.expectOne('/api/antiforgery').flush({ requestToken: 'csrf' });
+    const deletion = http.expectOne('/api/mailboxes/m1');
+    session.establish('m2', 'second', 'token');
+    deletion.flush(null, { status: 204, statusText: 'No Content' });
+    expect(session.credentialsFor('m2')?.password).toBe('second');
+    expect(TestBed.inject(Router).navigateByUrl).not.toHaveBeenCalled();
   });
 });

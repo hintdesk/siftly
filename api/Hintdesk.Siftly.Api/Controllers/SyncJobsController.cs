@@ -8,18 +8,18 @@ using Microsoft.EntityFrameworkCore;
 namespace Hintdesk.Siftly.Api.Controllers;
 
 [ApiController]
-[Authorize(Roles = "User")]
+[Authorize]
 [Route("api/sync-jobs")]
 public sealed class SyncJobsController(
     ApplicationDbContext database,
-    CurrentUser currentUser) : ControllerBase
+    CurrentMailbox currentMailbox) : ControllerBase
 {
     [HttpGet("{jobId:guid}")]
     public async Task<ActionResult<SyncJobResponse>> GetJob(Guid jobId)
     {
-        var ownerUserId = currentUser.RequireUserId();
+        var mailboxId = currentMailbox.RequireMailboxId();
         var job = await database.SyncJobs
-            .Where(item => item.Id == jobId && item.RequestedByUserId == ownerUserId)
+            .Where(item => item.Id == jobId && item.MailboxId == mailboxId)
             .Select(item => new SyncJobResponse(
                 item.Id,
                 item.MailboxId,

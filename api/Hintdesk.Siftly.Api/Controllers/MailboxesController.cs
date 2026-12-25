@@ -4,65 +4,42 @@ using Hintdesk.Siftly.Api.Models;
 using Hintdesk.Siftly.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace Hintdesk.Siftly.Api.Controllers;
 
 [ApiController]
-[Authorize(Roles = "User")]
+[Authorize]
 [Route("api/mailboxes")]
 public sealed class MailboxesController(
     ApplicationDbContext database,
-    CurrentUser currentUser,
+    CurrentMailbox currentMailbox,
     IImapMailboxClient imapClient,
-    MailboxSecretProtector secretProtector,
-    IJobQueue jobQueue) : ControllerBase
+    IJobQueue jobQueue,
+    TransientJobCredentials credentials,
+    MailboxSessionTokens sessionTokens) : ControllerBase
 {
-    [HttpGet]
-    public async Task<ActionResult<IReadOnlyList<MailboxResponse>>> GetMailboxes(
-        CancellationToken cancellationToken)
-    {
-        var ownerUserId = currentUser.RequireUserId();
-        var mailboxes = await database.Mailboxes
-            .AsNoTracking()
-            .Where(mailbox => mailbox.OwnerUserId == ownerUserId)
-            .Include(mailbox => mailbox.GroupAssignments)
+    [AllowAnonymous]
+    [HttpGet("public")]
+    public async Task<ActionResult<IReadOnlyList<PublicMailboxResponse>>> GetPublicMailboxes(
+        CancellationToken cancellationToken) =>
+        Ok(await database.Mailboxes.AsNoTracking()
             .OrderBy(mailbox => mailbox.Name)
-            .ToListAsync(cancellationToken);
+            .Select(mailbox => new PublicMailboxResponse(mailbox.Id, mailbox.Name))
+            .ToListAsync(cancellationToken));
 
-        return Ok(mailboxes.Select(ToResponse).ToArray());
-    }
-
-    [HttpPost]
-    public async Task<ActionResult<MailboxCreatedResponse>> CreateMailbox(
-        MailboxRequest request,
+    [AllowAnonymous]
+    [EnableRateLimiting("mailbox-unlock")]
+    [HttpPost("{mailboxId:guid}/unlock")]
+    public async Task<ActionResult<UnlockMailboxResponse>> UnlockMailbox(
+        Guid mailboxId,
+        UnlockMailboxRequest request,
         CancellationToken cancellationToken)
     {
-        var ownerUserId = currentUser.RequireUserId();
-        var name = request.Name.Trim();
-        var host = request.Host.Trim();
-        var username = request.Username.Trim();
-        var groupIds = request.CategoryGroupIds.Distinct().ToArray();
-        if (name.Length == 0 || host.Length == 0 || username.Length == 0)
-        {
-            return BadRequest(new { error = "Mailbox name, host, and username are required." });
-        }
-
-        if (groupIds.Length != request.CategoryGroupIds.Length)
-        {
-            return BadRequest(new { error = "Category group IDs must be unique." });
-        }
-
-        if (await database.Mailboxes.AnyAsync(
-            mailbox =>
-                mailbox.OwnerUserId == ownerUserId &&
-                mailbox.Name.ToUpper() == name.ToUpper(),
-            cancellationToken))
-        {
-            return Conflict(new { error = "A mailbox with this name already exists." });
-        }
-
-        if (!await OwnsAllGroupsAsync(ownerUserId, groupIds, cancellationToken))
+        var mailbox = await database.Mailboxes.AsNoTracking().SingleOrDefaultAsync(
+            item => item.Id == mailboxId, cancellationToken);
+        if (mailbox is null)
         {
             return NotFound();
         }
@@ -70,8 +47,45 @@ public sealed class MailboxesController(
         try
         {
             await imapClient.TestConnectionAsync(
-                new ImapConnectionSettings(host, request.Port, username, request.Password),
+                new ImapConnectionSettings(mailbox.Host, mailbox.Port, mailbox.Username, request.Password),
                 cancellationToken);
+        }
+        catch (MailboxConnectionException)
+        {
+            return Unauthorized();
+        }
+
+        Response.Headers.CacheControl = "no-store";
+        return Ok(new UnlockMailboxResponse(sessionTokens.Issue(mailbox.Id)));
+    }
+
+    [AllowAnonymous]
+    [EnableRateLimiting("mailbox-create")]
+    [HttpPost]
+    public async Task<ActionResult<MailboxCreatedResponse>> CreateMailbox(
+        MailboxRequest request,
+        CancellationToken cancellationToken)
+    {
+        var name = request.Name.Trim();
+        var host = request.Host.Trim();
+        var username = request.Username.Trim();
+        if (name.Length == 0 || host.Length == 0 || username.Length == 0)
+        {
+            return BadRequest(new { error = "Mailbox name, host, and username are required." });
+        }
+        if (request.CategoryGroupIds.Length != 0)
+        {
+            return BadRequest(new { error = "Create category groups after setting up the mailbox." });
+        }
+        if (await database.Mailboxes.AnyAsync(item => item.Name.ToUpper() == name.ToUpper(), cancellationToken))
+        {
+            return Conflict(new { error = "A mailbox with this name already exists." });
+        }
+
+        try
+        {
+            await imapClient.TestConnectionAsync(
+                new ImapConnectionSettings(host, request.Port, username, request.Password), cancellationToken);
         }
         catch (MailboxConnectionException)
         {
@@ -79,61 +93,52 @@ public sealed class MailboxesController(
         }
 
         await using var transaction = await database.Database.BeginTransactionAsync(
-            System.Data.IsolationLevel.Serializable,
-            cancellationToken);
-        var mailbox = new Mailbox
-        {
-            OwnerUserId = ownerUserId,
-            Name = name,
-            Host = host,
-            Port = request.Port,
-            Username = username,
-            EncryptedPassword = secretProtector.Protect(request.Password),
-        };
-        mailbox.GroupAssignments = groupIds.Select(groupId => new MailboxGroupAssignment
-        {
-            Mailbox = mailbox,
-            CategoryGroupId = groupId,
-        }).ToList();
+            System.Data.IsolationLevel.Serializable, cancellationToken);
+        var mailbox = new Mailbox { Name = name, Host = host, Port = request.Port, Username = username };
         database.Mailboxes.Add(mailbox);
         await database.SaveChangesAsync(cancellationToken);
+        Guid jobId = Guid.Empty;
+        try
+        {
+            jobId = await jobQueue.EnqueueAsync(mailbox.Id, request.Password, SyncJobType.InitialImport, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch
+        {
+            if (jobId != Guid.Empty)
+            {
+                credentials.Remove(jobId);
+            }
+            throw;
+        }
 
-        var initialJobId = await jobQueue.EnqueueAsync(
-            mailbox.Id,
-            ownerUserId,
-            SyncJobType.InitialImport,
-            cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-
-        return Accepted(new MailboxCreatedResponse(ToResponse(mailbox), initialJobId));
+        Response.Headers.CacheControl = "no-store";
+        return Accepted(new MailboxCreatedResponse(ToResponse(mailbox), sessionTokens.Issue(mailbox.Id), jobId));
     }
 
     [HttpGet("{mailboxId:guid}")]
-    public async Task<ActionResult<MailboxResponse>> GetMailbox(
-        Guid mailboxId,
-        CancellationToken cancellationToken)
+    public async Task<ActionResult<MailboxResponse>> GetMailbox(Guid mailboxId, CancellationToken cancellationToken)
     {
-        var ownerUserId = currentUser.RequireUserId();
-        var mailbox = await database.Mailboxes
-            .AsNoTracking()
-            .Where(item => item.Id == mailboxId && item.OwnerUserId == ownerUserId)
+        if (mailboxId != currentMailbox.RequireMailboxId())
+        {
+            return NotFound();
+        }
+        var mailbox = await database.Mailboxes.AsNoTracking()
             .Include(item => item.GroupAssignments)
-            .SingleOrDefaultAsync(cancellationToken);
-
+            .SingleOrDefaultAsync(item => item.Id == mailboxId, cancellationToken);
         return mailbox is null ? NotFound() : Ok(ToResponse(mailbox));
     }
 
     [HttpPut("{mailboxId:guid}")]
     public async Task<IActionResult> UpdateMailbox(
-        Guid mailboxId,
-        MailboxRequest request,
-        CancellationToken cancellationToken)
+        Guid mailboxId, MailboxRequest request, CancellationToken cancellationToken)
     {
-        var ownerUserId = currentUser.RequireUserId();
-        var mailbox = await database.Mailboxes
-            .Where(item => item.Id == mailboxId && item.OwnerUserId == ownerUserId)
-            .Include(item => item.GroupAssignments)
-            .SingleOrDefaultAsync(cancellationToken);
+        if (mailboxId != currentMailbox.RequireMailboxId())
+        {
+            return NotFound();
+        }
+        var mailbox = await database.Mailboxes.Include(item => item.GroupAssignments)
+            .SingleOrDefaultAsync(item => item.Id == mailboxId, cancellationToken);
         if (mailbox is null)
         {
             return NotFound();
@@ -143,164 +148,104 @@ public sealed class MailboxesController(
         var host = request.Host.Trim();
         var username = request.Username.Trim();
         var groupIds = request.CategoryGroupIds.Distinct().ToArray();
-        if (name.Length == 0 || host.Length == 0 || username.Length == 0)
+        if (name.Length == 0 || host.Length == 0 || username.Length == 0 ||
+            groupIds.Length != request.CategoryGroupIds.Length)
         {
-            return BadRequest(new { error = "Mailbox name, host, and username are required." });
+            return BadRequest(new { error = "Enter valid mailbox details and unique category groups." });
         }
-
-        if (groupIds.Length != request.CategoryGroupIds.Length)
-        {
-            return BadRequest(new { error = "Category group IDs must be unique." });
-        }
-
         if (await database.Mailboxes.AnyAsync(
-            item =>
-                item.OwnerUserId == ownerUserId &&
-                item.Id != mailboxId &&
-                item.Name.ToUpper() == name.ToUpper(),
-            cancellationToken))
+            item => item.Id != mailboxId && item.Name.ToUpper() == name.ToUpper(), cancellationToken))
         {
             return Conflict(new { error = "A mailbox with this name already exists." });
         }
-
-        if (!await OwnsAllGroupsAsync(ownerUserId, groupIds, cancellationToken))
+        if (await database.CategoryGroups.CountAsync(
+            group => group.MailboxId == mailboxId && groupIds.Contains(group.Id), cancellationToken) != groupIds.Length)
         {
             return NotFound();
         }
-
         try
         {
             await imapClient.TestConnectionAsync(
-                new ImapConnectionSettings(host, request.Port, username, request.Password),
-                cancellationToken);
+                new ImapConnectionSettings(host, request.Port, username, request.Password), cancellationToken);
         }
         catch (MailboxConnectionException)
         {
             return BadRequest(new { error = "Unable to connect to the mailbox using TLS." });
         }
 
-        await using var transaction = await database.Database.BeginTransactionAsync(
-            System.Data.IsolationLevel.Serializable,
-            cancellationToken);
         mailbox.Name = name;
         mailbox.Host = host;
         mailbox.Port = request.Port;
         mailbox.Username = username;
-        mailbox.EncryptedPassword = secretProtector.Protect(request.Password);
         database.MailboxGroupAssignments.RemoveRange(mailbox.GroupAssignments);
         mailbox.GroupAssignments = groupIds.Select(groupId => new MailboxGroupAssignment
         {
-            MailboxId = mailbox.Id,
+            MailboxId = mailboxId,
             CategoryGroupId = groupId,
         }).ToList();
         await database.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
     [HttpDelete("{mailboxId:guid}")]
     public async Task<IActionResult> DeleteMailbox(Guid mailboxId, CancellationToken cancellationToken)
     {
-        var ownerUserId = currentUser.RequireUserId();
-        var mailbox = await database.Mailboxes.SingleOrDefaultAsync(
-            item => item.Id == mailboxId && item.OwnerUserId == ownerUserId,
-            cancellationToken);
-        if (mailbox is null)
+        if (mailboxId != currentMailbox.RequireMailboxId())
         {
             return NotFound();
         }
-
-        database.Mailboxes.Remove(mailbox);
-        await database.SaveChangesAsync(cancellationToken);
+        await using var transaction = await database.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.Serializable, cancellationToken);
+        if (!await database.Mailboxes.AnyAsync(item => item.Id == mailboxId, cancellationToken))
+        {
+            return NotFound();
+        }
+        if (await database.SyncJobs.AnyAsync(job => job.MailboxId == mailboxId &&
+            (job.Status == SyncJobStatus.Queued || job.Status == SyncJobStatus.Running), cancellationToken))
+        {
+            return Conflict(new { error = "Wait for the mailbox job to finish before deleting it." });
+        }
+        await database.EmailLabels.Where(label =>
+            label.EmailMessage.MailboxId == mailboxId ||
+            label.Category.CategoryGroup.MailboxId == mailboxId).ExecuteDeleteAsync(cancellationToken);
+        await database.Categories.Where(category =>
+            category.CategoryGroup.MailboxId == mailboxId).ExecuteDeleteAsync(cancellationToken);
+        await database.CategoryGroups.Where(group => group.MailboxId == mailboxId).ExecuteDeleteAsync(cancellationToken);
+        await database.Mailboxes.Where(item => item.Id == mailboxId).ExecuteDeleteAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return NoContent();
     }
 
     [HttpPost("{mailboxId:guid}/sync")]
-    public async Task<ActionResult<MailboxSyncResponse>> SyncMailbox(
-        Guid mailboxId,
-        CancellationToken cancellationToken)
-    {
-        var ownerUserId = currentUser.RequireUserId();
-        var exists = await database.Mailboxes.AnyAsync(
-            item => item.Id == mailboxId && item.OwnerUserId == ownerUserId,
-            cancellationToken);
-        if (!exists)
-        {
-            return NotFound();
-        }
-
-        Guid jobId;
-        try
-        {
-            jobId = await jobQueue.EnqueueAsync(
-                mailboxId,
-                ownerUserId,
-                SyncJobType.Sync,
-                cancellationToken);
-        }
-        catch (ActiveMailboxJobException exception)
-        {
-            return Conflict(new { error = exception.Message, activeJobId = exception.ActiveJobId });
-        }
-
-        return Accepted($"/api/sync-jobs/{jobId}", new MailboxSyncResponse(jobId));
-    }
+    public Task<ActionResult<MailboxSyncResponse>> SyncMailbox(
+        Guid mailboxId, MailboxSyncRequest request, CancellationToken cancellationToken) =>
+        EnqueueAsync(mailboxId, request.Password, SyncJobType.Sync, cancellationToken);
 
     [HttpPost("{mailboxId:guid}/resync-all")]
-    public async Task<ActionResult<MailboxSyncResponse>> ResyncAllMailbox(
-        Guid mailboxId,
-        CancellationToken cancellationToken)
+    public Task<ActionResult<MailboxSyncResponse>> ResyncAllMailbox(
+        Guid mailboxId, MailboxSyncRequest request, CancellationToken cancellationToken) =>
+        EnqueueAsync(mailboxId, request.Password, SyncJobType.ResyncAll, cancellationToken);
+
+    private async Task<ActionResult<MailboxSyncResponse>> EnqueueAsync(
+        Guid mailboxId, string password, SyncJobType type, CancellationToken cancellationToken)
     {
-        var ownerUserId = currentUser.RequireUserId();
-        var exists = await database.Mailboxes.AnyAsync(
-            item => item.Id == mailboxId && item.OwnerUserId == ownerUserId,
-            cancellationToken);
-        if (!exists)
+        if (mailboxId != currentMailbox.RequireMailboxId() ||
+            !await database.Mailboxes.AnyAsync(item => item.Id == mailboxId, cancellationToken))
         {
             return NotFound();
         }
-
-        Guid jobId;
         try
         {
-            jobId = await jobQueue.EnqueueAsync(
-                mailboxId,
-                ownerUserId,
-                SyncJobType.ResyncAll,
-                cancellationToken);
+            var jobId = await jobQueue.EnqueueAsync(mailboxId, password, type, cancellationToken);
+            return Accepted($"/api/sync-jobs/{jobId}", new MailboxSyncResponse(jobId));
         }
         catch (ActiveMailboxJobException exception)
         {
             return Conflict(new { error = exception.Message, activeJobId = exception.ActiveJobId });
         }
-
-        return Accepted($"/api/sync-jobs/{jobId}", new MailboxSyncResponse(jobId));
-    }
-
-    private async Task<bool> OwnsAllGroupsAsync(
-        string ownerUserId,
-        IReadOnlyCollection<Guid> groupIds,
-        CancellationToken cancellationToken)
-    {
-        if (groupIds.Count == 0)
-        {
-            return true;
-        }
-
-        var ownedGroupCount = await database.CategoryGroups.CountAsync(
-            group => group.OwnerUserId == ownerUserId && groupIds.Contains(group.Id),
-            cancellationToken);
-        return ownedGroupCount == groupIds.Count;
     }
 
     private static MailboxResponse ToResponse(Mailbox mailbox) =>
-        new(
-            mailbox.Id,
-            mailbox.Name,
-            mailbox.Host,
-            mailbox.Port,
-            mailbox.Username,
-            mailbox.GroupAssignments
-                .Select(assignment => assignment.CategoryGroupId)
-                .ToArray());
+        new(mailbox.Id, mailbox.Name, mailbox.Host, mailbox.Port, mailbox.Username,
+            mailbox.GroupAssignments.Select(assignment => assignment.CategoryGroupId).ToArray());
 }

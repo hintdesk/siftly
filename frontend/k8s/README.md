@@ -27,6 +27,6 @@ Then install the chart:
 helm upgrade --install siftly-frontend .\k8s --namespace <namespace> --wait
 ```
 
-The browser must access the frontend through HTTPS so its authentication and
-antiforgery cookies work. Configure your ingress controller to honor the
+The browser must access the frontend through HTTPS so its antiforgery cookie
+works. Configure your ingress controller to honor the
 `ssl-redirect` annotation.

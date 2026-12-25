@@ -8,28 +8,28 @@ using Microsoft.EntityFrameworkCore;
 namespace Hintdesk.Siftly.Api.Controllers;
 
 [ApiController]
-[Authorize(Roles = "User,Admin")]
+[Authorize]
 [Route("api/foundry-settings")]
 public sealed class FoundrySettingsController(
     ApplicationDbContext database,
-    CurrentUser currentUser,
+    CurrentMailbox currentMailbox,
     FoundrySecretProtector protector,
     IDecisionApiClient decisionClient) : ControllerBase
 {
     [HttpGet]
     public async Task<ActionResult<FoundrySettingsResponse>> Get(CancellationToken cancellationToken)
     {
-        var user = await database.Users.SingleOrDefaultAsync(
-            item => item.Id == currentUser.RequireUserId(), cancellationToken);
-        if (user is null)
+        var mailbox = await database.Mailboxes.SingleOrDefaultAsync(
+            item => item.Id == currentMailbox.RequireMailboxId(), cancellationToken);
+        if (mailbox is null)
         {
             return Unauthorized();
         }
 
         return Ok(new FoundrySettingsResponse(
-            user.FoundryEndpoint,
-            user.FoundryDeploymentName,
-            !string.IsNullOrEmpty(user.FoundryEncryptedApiKey)));
+            mailbox.FoundryEndpoint,
+            mailbox.FoundryDeploymentName,
+            !string.IsNullOrEmpty(mailbox.FoundryEncryptedApiKey)));
     }
 
     [HttpPut]
@@ -44,9 +44,9 @@ public sealed class FoundrySettingsController(
             return BadRequest(new { error = "Enter a valid Azure Foundry HTTPS resource endpoint and deployment name." });
         }
 
-        var user = await database.Users.SingleOrDefaultAsync(
-            item => item.Id == currentUser.RequireUserId(), cancellationToken);
-        if (user is null)
+        var mailbox = await database.Mailboxes.SingleOrDefaultAsync(
+            item => item.Id == currentMailbox.RequireMailboxId(), cancellationToken);
+        if (mailbox is null)
         {
             return Unauthorized();
         }
@@ -54,21 +54,21 @@ public sealed class FoundrySettingsController(
         var hasNewKey = !string.IsNullOrEmpty(request.ApiKey);
         if ((hasNewKey && (string.IsNullOrWhiteSpace(request.ApiKey) ||
                            request.ApiKey.Any(char.IsControl))) ||
-            (!hasNewKey && (string.IsNullOrEmpty(user.FoundryEncryptedApiKey) ||
-                            !string.Equals(user.FoundryEndpoint, endpoint, StringComparison.OrdinalIgnoreCase))))
+            (!hasNewKey && (string.IsNullOrEmpty(mailbox.FoundryEncryptedApiKey) ||
+                            !string.Equals(mailbox.FoundryEndpoint, endpoint, StringComparison.OrdinalIgnoreCase))))
         {
             return BadRequest(new { error = "Provide an API key for the Foundry endpoint." });
         }
 
-        user.FoundryEndpoint = endpoint;
-        user.FoundryDeploymentName = deploymentName;
+        mailbox.FoundryEndpoint = endpoint;
+        mailbox.FoundryDeploymentName = deploymentName;
         if (hasNewKey)
         {
-            user.FoundryEncryptedApiKey = protector.Protect(request.ApiKey!);
+            mailbox.FoundryEncryptedApiKey = protector.Protect(request.ApiKey!);
         }
         await database.SaveChangesAsync(cancellationToken);
 
-        return Ok(new FoundrySettingsResponse(user.FoundryEndpoint, user.FoundryDeploymentName, true));
+        return Ok(new FoundrySettingsResponse(mailbox.FoundryEndpoint, mailbox.FoundryDeploymentName, true));
     }
 
     [HttpPost("test")]
@@ -83,9 +83,9 @@ public sealed class FoundrySettingsController(
             return BadRequest(new { error = "Enter a valid Azure Foundry HTTPS project endpoint and deployment name." });
         }
 
-        var user = await database.Users.SingleOrDefaultAsync(
-            item => item.Id == currentUser.RequireUserId(), cancellationToken);
-        if (user is null)
+        var mailbox = await database.Mailboxes.SingleOrDefaultAsync(
+            item => item.Id == currentMailbox.RequireMailboxId(), cancellationToken);
+        if (mailbox is null)
         {
             return Unauthorized();
         }
@@ -93,13 +93,13 @@ public sealed class FoundrySettingsController(
         var apiKey = request.ApiKey;
         if (string.IsNullOrEmpty(apiKey))
         {
-            if (string.IsNullOrEmpty(user.FoundryEncryptedApiKey) ||
-                !string.Equals(user.FoundryEndpoint, endpoint, StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrEmpty(mailbox.FoundryEncryptedApiKey) ||
+                !string.Equals(mailbox.FoundryEndpoint, endpoint, StringComparison.OrdinalIgnoreCase))
             {
                 return BadRequest(new { error = "Provide an API key for the Foundry endpoint." });
             }
 
-            apiKey = protector.Unprotect(user.FoundryEncryptedApiKey);
+            apiKey = protector.Unprotect(mailbox.FoundryEncryptedApiKey);
         }
         else if (apiKey.Any(char.IsControl))
         {

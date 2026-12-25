@@ -8,7 +8,8 @@ namespace Hintdesk.Siftly.Api.Services;
 
 public sealed class ResyncProcessor(
     ApplicationDbContext database,
-    IEmailClassifier classifier)
+    IEmailClassifier classifier,
+    ILogger<ResyncProcessor> logger)
 {
     private const int ClassificationBatchSize = 100;
 
@@ -35,10 +36,20 @@ public sealed class ResyncProcessor(
 
         var snapshots = ReadOrCreateCategorySnapshot(storedJob, mailbox);
         await database.SaveChangesAsync(cancellationToken);
+        var legacyIds = snapshots.Where(snapshot => snapshot.CategoryGroupId == Guid.Empty)
+            .Select(snapshot => snapshot.Id).ToArray();
+        var legacyGroups = await database.Categories.AsNoTracking()
+            .Where(category => legacyIds.Contains(category.Id) && category.CategoryGroup.MailboxId == mailbox.Id)
+            .ToDictionaryAsync(category => category.Id, category => category.CategoryGroupId, cancellationToken);
         var categories = snapshots
             .Select(snapshot => new Category
             {
                 Id = snapshot.Id,
+                CategoryGroupId = snapshot.CategoryGroupId != Guid.Empty
+                    ? snapshot.CategoryGroupId
+                    : legacyGroups.TryGetValue(snapshot.Id, out var groupId)
+                        ? groupId
+                        : throw new InvalidOperationException("A category in the Resync-all snapshot no longer exists."),
                 Name = snapshot.Name,
                 Description = snapshot.Description,
             })
@@ -74,8 +85,17 @@ public sealed class ResyncProcessor(
                         ? result
                         : throw new InvalidOperationException(
                             $"The classifier omitted email '{email.Id}' from the batch response.");
-                stagedLabels.AddRange(
-                    CreateStagedLabels(storedJob.Id, email, categories, probabilities));
+                var selected = ClassificationSelector.Select(categories, probabilities);
+                stagedLabels.AddRange(selected.Select(probability => new ResyncStagedLabel
+                {
+                    SyncJobId = storedJob.Id,
+                    EmailMessageId = email.Id,
+                    CategoryId = probability.CategoryId,
+                    Probability = (decimal)probability.Probability,
+                    ModelName = probability.ModelName,
+                    ClassifiedAt = DateTimeOffset.UtcNow,
+                }));
+                ClassificationDecisionLog.Write(logger, storedJob, email, categories, probabilities, selected);
             }
 
             if (stagedLabels.Count > 0)
@@ -144,61 +164,19 @@ public sealed class ResyncProcessor(
         }
 
         var snapshots = mailbox.GroupAssignments
-            .Where(assignment => assignment.CategoryGroup.OwnerUserId == mailbox.OwnerUserId)
+            .Where(assignment => assignment.CategoryGroup.MailboxId == mailbox.Id)
             .SelectMany(assignment => assignment.CategoryGroup.Categories)
             .DistinctBy(category => category.Id)
             .OrderBy(category => category.Id)
             .Select(category => new CategorySnapshot(
                 category.Id,
                 category.Name,
-                category.Description))
+                category.Description,
+                category.CategoryGroupId))
             .ToArray();
         job.CategorySnapshotJson = JsonSerializer.Serialize(snapshots);
         return snapshots;
     }
 
-    private static IReadOnlyList<ResyncStagedLabel> CreateStagedLabels(
-        Guid syncJobId,
-        EmailMessage email,
-        IReadOnlyList<Category> categories,
-        IReadOnlyList<CategoryProbability> probabilities)
-    {
-        if (probabilities.Count != categories.Count)
-        {
-            throw new InvalidOperationException("The classifier returned an incomplete category response.");
-        }
-
-        var categoryIds = categories.Select(category => category.Id).ToHashSet();
-        var seenCategoryIds = new HashSet<Guid>();
-        var labels = new List<ResyncStagedLabel>();
-        foreach (var probability in probabilities)
-        {
-            if (!categoryIds.Contains(probability.CategoryId) ||
-                !seenCategoryIds.Add(probability.CategoryId) ||
-                !double.IsFinite(probability.Probability) ||
-                probability.Probability is < 0 or > 1 ||
-                string.IsNullOrWhiteSpace(probability.ModelName) ||
-                probability.ModelName.Length > 120)
-            {
-                throw new InvalidOperationException("The classifier returned an invalid category result.");
-            }
-
-            if (probability.Probability > 0.5)
-            {
-                labels.Add(new ResyncStagedLabel
-                {
-                    SyncJobId = syncJobId,
-                    EmailMessageId = email.Id,
-                    CategoryId = probability.CategoryId,
-                    Probability = (decimal)probability.Probability,
-                    ModelName = probability.ModelName,
-                    ClassifiedAt = DateTimeOffset.UtcNow,
-                });
-            }
-        }
-
-        return labels;
-    }
-
-    private sealed record CategorySnapshot(Guid Id, string Name, string? Description);
+    private sealed record CategorySnapshot(Guid Id, string Name, string? Description, Guid CategoryGroupId);
 }

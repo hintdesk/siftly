@@ -8,6 +8,7 @@ import { getApiErrorMessage } from '../../core/api/api-error';
     <aside class="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4" aria-live="polite">
       @if (errorMessage()) {
         <p class="text-sm text-rose-700" role="alert">{{ errorMessage() }}</p>
+        <button type="button" class="mt-2 text-sm text-teal-700 underline" (click)="retry()">Retry status</button>
       } @else if (job(); as currentJob) {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <p class="text-sm font-semibold text-slate-900">
@@ -48,10 +49,12 @@ export class JobStatus {
   readonly statuses = SyncJobStatus;
 
   private readonly jobsApi = inject(JobsApiService);
+  private readonly retryCount = signal(0);
 
   constructor() {
     effect((onCleanup) => {
       const jobId = this.jobId();
+      this.retryCount();
       this.job.set(null);
       this.errorMessage.set('');
       if (!jobId) {
@@ -69,6 +72,10 @@ export class JobStatus {
       });
       onCleanup(() => subscription.unsubscribe());
     });
+  }
+
+  retry(): void {
+    this.retryCount.update((count) => count + 1);
   }
 
   statusName(status: SyncJobStatus): string {

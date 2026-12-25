@@ -11,13 +11,13 @@ public sealed class EmailSyncProcessor(
     ApplicationDbContext database,
     IImapMailboxClient imapClient,
     IEmailClassifier classifier,
-    MailboxSecretProtector secretProtector,
     ILogger<EmailSyncProcessor> logger)
 {
     private const int ClassificationBatchSize = 100;
 
     public async Task<EmailSyncResult> ProcessAsync(
         SyncJob job,
+        string password,
         Func<int, int?, CancellationToken, Task> reportProgress,
         CancellationToken cancellationToken)
     {
@@ -33,7 +33,7 @@ public sealed class EmailSyncProcessor(
             mailbox.Host,
             mailbox.Port,
             mailbox.Username,
-            secretProtector.Unprotect(mailbox.EncryptedPassword));
+            password);
         var fetchResult = job.Type == SyncJobType.InitialImport
             ? await imapClient.FetchLatestAsync(settings, 10, cancellationToken)
             : await imapClient.FetchNewAsync(
@@ -41,7 +41,7 @@ public sealed class EmailSyncProcessor(
                 new MailboxCursor(mailbox.LastUidValidity, mailbox.LastSyncedUid),
                 cancellationToken);
         var categories = mailbox.GroupAssignments
-            .Where(assignment => assignment.CategoryGroup.OwnerUserId == mailbox.OwnerUserId)
+            .Where(assignment => assignment.CategoryGroup.MailboxId == mailbox.Id)
             .SelectMany(assignment => assignment.CategoryGroup.Categories)
             .DistinctBy(category => category.Id)
             .ToArray();
@@ -135,7 +135,16 @@ public sealed class EmailSyncProcessor(
                                 $"The classifier omitted email '{email.Id}' from the batch response.");
                         }
 
-                        batchLabels.AddRange(CreateLabels(email, categories, probabilities));
+                        var selected = ClassificationSelector.Select(categories, probabilities);
+                        batchLabels.AddRange(selected.Select(probability => new EmailLabel
+                        {
+                            EmailMessageId = email.Id,
+                            CategoryId = probability.CategoryId,
+                            Probability = (decimal)probability.Probability,
+                            ModelName = probability.ModelName,
+                            ClassifiedAt = DateTimeOffset.UtcNow,
+                        }));
+                        ClassificationDecisionLog.Write(logger, job, email, categories, probabilities, selected);
                         email.ClassificationStatus = EmailClassificationStatus.Classified;
                         email.ClassificationError = null;
                     }
@@ -179,39 +188,4 @@ public sealed class EmailSyncProcessor(
         return new EmailSyncResult(importedCount, classificationFailures, foundrySettingsMissing);
     }
 
-    private static IReadOnlyList<EmailLabel> CreateLabels(
-        EmailMessage email,
-        IReadOnlyList<Category> categories,
-        IReadOnlyList<CategoryProbability> probabilities)
-    {
-        var categoryIds = categories.Select(category => category.Id).ToHashSet();
-        var seenCategoryIds = new HashSet<Guid>();
-        var labels = new List<EmailLabel>();
-        foreach (var probability in probabilities)
-        {
-            if (!categoryIds.Contains(probability.CategoryId) ||
-                !seenCategoryIds.Add(probability.CategoryId) ||
-                !double.IsFinite(probability.Probability) ||
-                probability.Probability is < 0 or > 1 ||
-                string.IsNullOrWhiteSpace(probability.ModelName) ||
-                probability.ModelName.Length > 120)
-            {
-                throw new InvalidOperationException("The classifier returned an invalid category result.");
-            }
-
-            if (probability.Probability > 0.5)
-            {
-                labels.Add(new EmailLabel
-                {
-                    EmailMessageId = email.Id,
-                    CategoryId = probability.CategoryId,
-                    Probability = (decimal)probability.Probability,
-                    ModelName = probability.ModelName,
-                    ClassifiedAt = DateTimeOffset.UtcNow,
-                });
-            }
-        }
-
-        return labels;
-    }
 }

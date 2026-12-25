@@ -11,6 +11,7 @@ public sealed class TestImapMailboxClient : IImapMailboxClient
     public int? LastLatestLimit { get; private set; }
     public MailboxCursor? LastCursor { get; private set; }
     public ImapConnectionSettings? TestedConnection { get; private set; }
+    public ImapConnectionSettings? FetchedConnection { get; private set; }
     public TaskCompletionSource FetchStarted { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource ReleaseFetch { get; } =
@@ -29,6 +30,7 @@ public sealed class TestImapMailboxClient : IImapMailboxClient
         int limit,
         CancellationToken cancellationToken)
     {
+        FetchedConnection = connection;
         LastLatestLimit = limit;
         FetchStarted.TrySetResult();
         if (BlockFetch)
@@ -46,6 +48,7 @@ public sealed class TestImapMailboxClient : IImapMailboxClient
         MailboxCursor cursor,
         CancellationToken cancellationToken)
     {
+        FetchedConnection = connection;
         LastCursor = cursor;
         return Task.FromResult(NewResult);
     }

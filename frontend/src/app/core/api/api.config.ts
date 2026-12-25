@@ -1,11 +1,11 @@
-import { HttpInterceptorFn, HttpClient } from '@angular/common/http';
-import { Injectable, InjectionToken, inject } from '@angular/core';
-import { Observable, finalize, map, of, shareReplay, switchMap } from 'rxjs';
+import { HttpInterceptorFn, HttpClient, HttpErrorResponse, HttpResponse } from '@angular/common/http';
+import { Injectable, inject } from '@angular/core';
+import { Router } from '@angular/router';
+import { Observable, catchError, map, shareReplay, switchMap, tap, throwError } from 'rxjs';
+import { MailboxSessionService } from '../auth/mailbox-session.service';
+import { API_BASE_URL } from './api-base-url';
 
-export const API_BASE_URL = new InjectionToken<string>('API_BASE_URL', {
-  providedIn: 'root',
-  factory: () => '/api',
-});
+export { API_BASE_URL } from './api-base-url';
 
 interface AntiforgeryResponse {
   requestToken: string;
@@ -15,39 +15,34 @@ interface AntiforgeryResponse {
 export class AntiforgeryTokenService {
   private readonly http = inject(HttpClient);
   private readonly apiBaseUrl = inject(API_BASE_URL);
-  private token: string | null = null;
-  private tokenRequest: Observable<string> | null = null;
+  private readonly tokens = new Map<string, Observable<string>>();
 
-  getToken(): Observable<string> {
-    if (this.token) {
-      return of(this.token);
+  getToken(mailboxId: string | null, authorization?: string): Observable<string> {
+    const key = mailboxId ?? '';
+    const existing = this.tokens.get(key);
+    if (existing) {
+      return existing;
     }
 
-    if (!this.tokenRequest) {
-      this.tokenRequest = this.http
-        .get<AntiforgeryResponse>(`${this.apiBaseUrl}/auth/antiforgery`)
-        .pipe(
-          map((response) => {
-            if (!response.requestToken) {
-              throw new Error('The API did not return an antiforgery token.');
-            }
-
-            this.token = response.requestToken;
-            return response.requestToken;
-          }),
-          finalize(() => {
-            this.tokenRequest = null;
-          }),
-          shareReplay({ bufferSize: 1, refCount: false }),
-        );
-    }
-
-    return this.tokenRequest;
-  }
-
-  clear(): void {
-    this.token = null;
-    this.tokenRequest = null;
+    const tokenRequest = this.http
+      .get<AntiforgeryResponse>(`${this.apiBaseUrl}/antiforgery`, {
+        headers: authorization ? { Authorization: `Bearer ${authorization}` } : {},
+      })
+      .pipe(
+        map((response) => {
+          if (!response.requestToken) {
+            throw new Error('The API did not return an antiforgery token.');
+          }
+          return response.requestToken;
+        }),
+        catchError((error: unknown) => {
+          this.tokens.delete(key);
+          return throwError(() => error);
+        }),
+        shareReplay({ bufferSize: 1, refCount: false }),
+      );
+    this.tokens.set(key, tokenRequest);
+    return tokenRequest;
   }
 }
 
@@ -62,16 +57,35 @@ export const apiInterceptor: HttpInterceptorFn = (request, next) => {
     return next(request);
   }
 
-  const credentialedRequest = request.clone({ withCredentials: true });
-  if (safeMethods.has(request.method)) {
-    return next(credentialedRequest);
-  }
-
-  return inject(AntiforgeryTokenService)
-    .getToken()
-    .pipe(
-      switchMap((token) =>
-        next(credentialedRequest.clone({ setHeaders: { 'X-CSRF-TOKEN': token } })),
-      ),
+  const session = inject(MailboxSessionService);
+  const router = inject(Router, { optional: true });
+  const mailboxId = session.mailboxId();
+  const version = session.version;
+  const isPublicRequest = request.url === `${apiBaseUrl}/antiforgery`
+    || request.url === `${apiBaseUrl}/mailboxes/public`
+    || (request.url === `${apiBaseUrl}/mailboxes` && request.method === 'POST')
+    || (request.method === 'POST' && /^\/mailboxes\/[^/]+\/unlock$/.test(request.url.slice(apiBaseUrl.length)));
+  const token = mailboxId && !isPublicRequest ? session.credentialsFor(mailboxId)?.token : undefined;
+  const credentialedRequest = request.clone({
+    withCredentials: true,
+    ...(token ? { setHeaders: { Authorization: `Bearer ${token}` } } : {}),
+  });
+  const send = (csrf?: string) => next(csrf
+    ? credentialedRequest.clone({ setHeaders: { 'X-CSRF-TOKEN': csrf } })
+    : credentialedRequest).pipe(
+      tap((event) => {
+        if (token && event instanceof HttpResponse && event.status >= 200 && event.status < 300) {
+          session.recordActivity(token, version, event.headers.get('X-Mailbox-Token'));
+        }
+      }),
+      catchError((error: unknown) => {
+        if (token && error instanceof HttpErrorResponse && error.status === 401 && session.expire(token, version)) {
+          void router?.navigateByUrl('/');
+        }
+        return throwError(() => error);
+      }),
     );
+  return safeMethods.has(request.method)
+    ? send()
+    : inject(AntiforgeryTokenService).getToken(token ? mailboxId : null, token).pipe(switchMap(send));
 };

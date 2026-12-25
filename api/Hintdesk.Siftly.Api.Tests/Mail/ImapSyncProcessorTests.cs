@@ -20,20 +20,20 @@ public class ImapSyncProcessorTests
         };
         using var factory = CreateFactory(fakeImap);
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
         var mailboxId = await CreateMailboxAsync(factory, owner.Id);
         using var scope = factory.Services.CreateScope();
         var queue = scope.ServiceProvider.GetRequiredService<IJobQueue>();
         var jobId = await queue.EnqueueAsync(
             mailboxId,
-            owner.Id,
+            "app-secret",
             SyncJobType.InitialImport,
             CancellationToken.None);
         var job = await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>()
             .SyncJobs.SingleAsync(item => item.Id == jobId);
 
         await scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>()
-            .ProcessAsync(job, (_, _, _) => Task.CompletedTask, CancellationToken.None);
+            .ProcessAsync(job, "app-secret", (_, _, _) => Task.CompletedTask, CancellationToken.None);
 
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         Assert.Equal(10, fakeImap.LastLatestLimit);
@@ -56,7 +56,7 @@ public class ImapSyncProcessorTests
         };
         using var factory = CreateFactory(fakeImap);
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
         var mailboxId = await CreateMailboxAsync(factory, owner.Id, lastUidValidity: 11, lastSyncedUid: 15);
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -75,13 +75,13 @@ public class ImapSyncProcessorTests
         var queue = scope.ServiceProvider.GetRequiredService<IJobQueue>();
         var jobId = await queue.EnqueueAsync(
             mailboxId,
-            owner.Id,
+            "app-secret",
             SyncJobType.Sync,
             CancellationToken.None);
         var job = await database.SyncJobs.SingleAsync(item => item.Id == jobId);
 
         await scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>()
-            .ProcessAsync(job, (_, _, _) => Task.CompletedTask, CancellationToken.None);
+            .ProcessAsync(job, "app-secret", (_, _, _) => Task.CompletedTask, CancellationToken.None);
 
         database.ChangeTracker.Clear();
         var mailbox = await database.Mailboxes.AsNoTracking().SingleAsync(item => item.Id == mailboxId);
@@ -107,25 +107,15 @@ public class ImapSyncProcessorTests
 
     private static async Task<Guid> CreateMailboxAsync(
         TestWebApplicationFactory factory,
-        string ownerUserId,
+        Guid mailboxId,
         long? lastUidValidity = null,
         uint? lastSyncedUid = null)
     {
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var protector = scope.ServiceProvider.GetRequiredService<MailboxSecretProtector>();
-        var mailbox = new Mailbox
-        {
-            OwnerUserId = ownerUserId,
-            Name = "Inbox",
-            Host = "imap.example.test",
-            Port = 993,
-            Username = ownerUserId,
-            EncryptedPassword = protector.Protect("app-secret"),
-            LastUidValidity = lastUidValidity,
-            LastSyncedUid = lastSyncedUid,
-        };
-        database.Mailboxes.Add(mailbox);
+        var mailbox = await database.Mailboxes.SingleAsync(item => item.Id == mailboxId);
+        mailbox.LastUidValidity = lastUidValidity;
+        mailbox.LastSyncedUid = lastSyncedUid;
         await database.SaveChangesAsync();
         return mailbox.Id;
     }

@@ -15,25 +15,24 @@ public class SyncJobsControllerTests
     {
         using var factory = new TestWebApplicationFactory();
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
-        var other = await factory.CreateUserAsync("other@example.test", "StrongPassword123!", "User");
-        var ownerMailboxId = await CreateMailboxAsync(factory, owner.Id, "Owner inbox");
-        var otherMailboxId = await CreateMailboxAsync(factory, other.Id, "Other inbox");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
+        var other = await factory.CreateMailboxAsync("other@example.test");
+        var ownerMailboxId = owner.Id;
+        var otherMailboxId = other.Id;
         using var scope = factory.Services.CreateScope();
         var queue = scope.ServiceProvider.GetRequiredService<IJobQueue>();
         var ownerJobId = await queue.EnqueueAsync(
             ownerMailboxId,
-            owner.Id,
+            "app-secret",
             SyncJobType.InitialImport,
             CancellationToken.None);
         var foreignJobId = await queue.EnqueueAsync(
             otherMailboxId,
-            other.Id,
+            "app-secret",
             SyncJobType.InitialImport,
             CancellationToken.None);
         using var client = factory.CreateHttpsClient();
-        client.DefaultRequestHeaders.Add("X-Test-User", owner.Id);
-        client.DefaultRequestHeaders.Add("X-Test-Role", "User");
+        factory.Authorize(client, owner.Id);
 
         var ownResponse = await client.GetAsync($"/api/sync-jobs/{ownerJobId}");
         var foreignResponse = await client.GetAsync($"/api/sync-jobs/{foreignJobId}");
@@ -42,24 +41,4 @@ public class SyncJobsControllerTests
         Assert.Equal(HttpStatusCode.NotFound, foreignResponse.StatusCode);
     }
 
-    private static async Task<Guid> CreateMailboxAsync(
-        TestWebApplicationFactory factory,
-        string ownerUserId,
-        string name)
-    {
-        using var scope = factory.Services.CreateScope();
-        var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var mailbox = new Mailbox
-        {
-            OwnerUserId = ownerUserId,
-            Name = name,
-            Host = "imap.example.test",
-            Port = 993,
-            Username = ownerUserId,
-            EncryptedPassword = "encrypted",
-        };
-        database.Mailboxes.Add(mailbox);
-        await database.SaveChangesAsync();
-        return mailbox.Id;
-    }
 }

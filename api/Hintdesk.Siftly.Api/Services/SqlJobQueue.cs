@@ -5,44 +5,67 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Hintdesk.Siftly.Api.Services;
 
-public sealed class SqlJobQueue(ApplicationDbContext database) : IJobQueue
+public sealed class SqlJobQueue(ApplicationDbContext database, TransientJobCredentials credentials) : IJobQueue
 {
     public async Task<Guid> EnqueueAsync(
         Guid mailboxId,
-        string ownerUserId,
+        string password,
         SyncJobType type,
         CancellationToken cancellationToken)
     {
         var currentTransaction = database.Database.CurrentTransaction;
         if (currentTransaction is not null)
         {
-            return await EnqueueWithinTransactionAsync(
+            return (await EnqueueWithinTransactionAsync(
                 mailboxId,
-                ownerUserId,
+                password,
                 type,
-                cancellationToken);
+                cancellationToken)).JobId;
         }
 
-        await using var transaction = await database.Database.BeginTransactionAsync(
-            IsolationLevel.Serializable,
-            cancellationToken);
-        var jobId = await EnqueueWithinTransactionAsync(mailboxId, ownerUserId, type, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return jobId;
+        for (var attempt = 0; ; attempt++)
+        {
+            (Guid JobId, bool Created) result = default;
+            try
+            {
+                await using var transaction = await database.Database.BeginTransactionAsync(
+                    IsolationLevel.Serializable, cancellationToken);
+                result = await EnqueueWithinTransactionAsync(mailboxId, password, type, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return result.JobId;
+            }
+            catch (Exception exception) when (attempt < 4 && PostgresConcurrency.IsSerializationFailure(exception))
+            {
+                if (result.Created)
+                {
+                    credentials.Remove(result.JobId);
+                }
+                database.ChangeTracker.Clear();
+                await Task.Delay(TimeSpan.FromMilliseconds(20 * (attempt + 1)), cancellationToken);
+            }
+            catch
+            {
+                if (result.Created)
+                {
+                    credentials.Remove(result.JobId);
+                }
+                throw;
+            }
+        }
     }
 
-    private async Task<Guid> EnqueueWithinTransactionAsync(
+    private async Task<(Guid JobId, bool Created)> EnqueueWithinTransactionAsync(
         Guid mailboxId,
-        string ownerUserId,
+        string password,
         SyncJobType type,
         CancellationToken cancellationToken)
     {
         var mailboxExists = await database.Mailboxes.AnyAsync(
-            mailbox => mailbox.Id == mailboxId && mailbox.OwnerUserId == ownerUserId,
+            mailbox => mailbox.Id == mailboxId,
             cancellationToken);
         if (!mailboxExists)
         {
-            throw new InvalidOperationException("The mailbox does not belong to the requesting user.");
+            throw new InvalidOperationException("The mailbox does not exist.");
         }
 
         var existingJob = await database.SyncJobs
@@ -54,7 +77,7 @@ public sealed class SqlJobQueue(ApplicationDbContext database) : IJobQueue
         {
             if (existingJob.Type == type)
             {
-                return existingJob.Id;
+                return (existingJob.Id, false);
             }
 
             throw new ActiveMailboxJobException(existingJob.Id, existingJob.Type);
@@ -63,13 +86,23 @@ public sealed class SqlJobQueue(ApplicationDbContext database) : IJobQueue
         var job = new SyncJob
         {
             MailboxId = mailboxId,
-            RequestedByUserId = ownerUserId,
+            WorkerId = credentials.WorkerId,
             Type = type,
             Status = SyncJobStatus.Queued,
+            LeaseExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
         };
-        database.SyncJobs.Add(job);
-        await database.SaveChangesAsync(cancellationToken);
-        return job.Id;
+        credentials.Add(job.Id, password);
+        try
+        {
+            database.SyncJobs.Add(job);
+            await database.SaveChangesAsync(cancellationToken);
+        }
+        catch
+        {
+            credentials.Remove(job.Id);
+            throw;
+        }
+        return (job.Id, true);
     }
 
     public async Task<SyncJob?> ClaimNextAsync(
@@ -87,6 +120,7 @@ public sealed class SqlJobQueue(ApplicationDbContext database) : IJobQueue
         var job = await database.SyncJobs
             .Where(candidate =>
                 candidate.Status == SyncJobStatus.Queued &&
+                candidate.WorkerId == credentials.WorkerId &&
                 !database.SyncJobs.Any(active =>
                     active.MailboxId == candidate.MailboxId &&
                     active.Status == SyncJobStatus.Running))
@@ -108,35 +142,74 @@ public sealed class SqlJobQueue(ApplicationDbContext database) : IJobQueue
         return job;
     }
 
-    public async Task<int> RequeueExpiredRunningJobsAsync(CancellationToken cancellationToken)
+    public async Task<int> FailExpiredRunningJobsAsync(CancellationToken cancellationToken)
     {
-        await using var transaction = await database.Database.BeginTransactionAsync(
-            IsolationLevel.Serializable,
-            cancellationToken);
         var now = DateTimeOffset.UtcNow;
         var runningJobs = await database.SyncJobs
-            .Where(job => job.Status == SyncJobStatus.Running)
+            .AsNoTracking()
+            .Where(job => job.Status == SyncJobStatus.Running || job.Status == SyncJobStatus.Queued)
             .ToListAsync(cancellationToken);
         var expiredJobs = runningJobs
             .Where(job => job.LeaseExpiresAt is not null && job.LeaseExpiresAt <= now)
             .ToArray();
 
+        var failedCount = 0;
         foreach (var job in expiredJobs)
         {
-            job.Status = SyncJobStatus.Queued;
-            job.StartedAt = null;
-            job.LeaseExpiresAt = null;
-            job.CompletedAt = null;
-            job.ErrorSummary = null;
+            failedCount += await database.SyncJobs
+                .Where(candidate => candidate.Id == job.Id &&
+                    (candidate.Status == SyncJobStatus.Running || candidate.Status == SyncJobStatus.Queued) &&
+                    candidate.LeaseExpiresAt == job.LeaseExpiresAt)
+                .ExecuteUpdateAsync(updates => updates
+                    .SetProperty(candidate => candidate.Status, SyncJobStatus.Failed)
+                    .SetProperty(candidate => candidate.LeaseExpiresAt, (DateTimeOffset?)null)
+                    .SetProperty(candidate => candidate.CompletedAt, now)
+                    .SetProperty(candidate => candidate.ErrorSummary, "The worker stopped before the job completed. Run it again."),
+                    cancellationToken);
         }
 
-        if (expiredJobs.Length > 0)
+        return failedCount;
+    }
+
+    public async Task RenewQueuedLeasesAsync(CancellationToken cancellationToken)
+    {
+        var jobIds = credentials.JobIds();
+        if (jobIds.Length == 0)
         {
-            await database.SaveChangesAsync(cancellationToken);
+            return;
+        }
+        await database.SyncJobs
+            .Where(job => job.Status == SyncJobStatus.Queued &&
+                job.WorkerId == credentials.WorkerId && jobIds.Contains(job.Id))
+            .ExecuteUpdateAsync(updates => updates
+                .SetProperty(job => job.LeaseExpiresAt, DateTimeOffset.UtcNow.AddMinutes(5)),
+                cancellationToken);
+        var activeIds = await database.SyncJobs.AsNoTracking()
+            .Where(job => (job.Status == SyncJobStatus.Queued || job.Status == SyncJobStatus.Running) &&
+                job.WorkerId == credentials.WorkerId && jobIds.Contains(job.Id))
+            .Select(job => job.Id).ToArrayAsync(cancellationToken);
+        credentials.Prune(activeIds.ToHashSet());
+    }
+
+    public async Task RenewLeaseAsync(
+        Guid jobId,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken)
+    {
+        if (leaseDuration <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(leaseDuration));
         }
 
-        await transaction.CommitAsync(cancellationToken);
-        return expiredJobs.Length;
+        var updatedCount = await database.SyncJobs
+            .Where(job => job.Id == jobId && job.Status == SyncJobStatus.Running)
+            .ExecuteUpdateAsync(updates => updates
+                .SetProperty(job => job.LeaseExpiresAt, DateTimeOffset.UtcNow.Add(leaseDuration)),
+                cancellationToken);
+        if (updatedCount != 1)
+        {
+            throw new InvalidOperationException("The job lease can only be renewed while the job is running.");
+        }
     }
 
     public async Task UpdateProgressAsync(
@@ -155,7 +228,7 @@ public sealed class SqlJobQueue(ApplicationDbContext database) : IJobQueue
             .ExecuteUpdateAsync(updates => updates
                 .SetProperty(job => job.CompletedItems, completedItems)
                 .SetProperty(job => job.TotalItems, totalItems)
-                .SetProperty(job => job.LeaseExpiresAt, DateTimeOffset.UtcNow.AddHours(1)),
+                .SetProperty(job => job.LeaseExpiresAt, DateTimeOffset.UtcNow.AddMinutes(2)),
                 cancellationToken);
         if (updatedCount != 1)
         {

@@ -6,7 +6,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace Hintdesk.Siftly.Api.Controllers;
 
 [ApiController]
-[Authorize(Roles = "User")]
+[Authorize]
 [Route("api/dashboard")]
 public sealed class DashboardController(DashboardService dashboard) : ControllerBase
 {

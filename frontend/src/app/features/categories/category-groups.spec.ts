@@ -5,7 +5,7 @@ import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { API_BASE_URL, apiInterceptor } from '../../core/api/api.config';
-import { AuthService } from '../../core/auth/auth.service';
+import { MailboxSessionService } from '../../core/auth/mailbox-session.service';
 import { routes } from '../../app.routes';
 import { CategoryGroups } from './category-groups';
 
@@ -23,12 +23,7 @@ describe('CategoryGroups', () => {
       ],
     });
     http = TestBed.inject(HttpTestingController);
-    TestBed.inject(AuthService).currentUser.set({
-      id: 'user-1',
-      username: 'user',
-      displayName: 'User',
-      roles: ['User'],
-    });
+    TestBed.inject(MailboxSessionService).establish('mailbox-1', 'secret', 'token');
   });
 
   afterEach(() => http.verify());
@@ -42,7 +37,7 @@ describe('CategoryGroups', () => {
     const component = harness.routeDebugElement?.componentInstance as CategoryGroups;
     component.groupName = 'Operations';
     component.createGroup();
-    http.expectOne(`${apiBaseUrl}/auth/antiforgery`).flush({ requestToken: 'csrf-token' });
+    http.expectOne(`${apiBaseUrl}/antiforgery`).flush({ requestToken: 'csrf-token' });
     http.expectOne(`${apiBaseUrl}/category-groups`).flush(
       {
         id: 'group-1',

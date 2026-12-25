@@ -19,7 +19,7 @@ public sealed class SyncJob
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid MailboxId { get; set; }
-    public string RequestedByUserId { get; set; } = string.Empty;
+    public Guid WorkerId { get; set; }
     public SyncJobType Type { get; set; }
     public SyncJobStatus Status { get; set; } = SyncJobStatus.Queued;
     public int CompletedItems { get; set; }
@@ -32,5 +32,4 @@ public sealed class SyncJob
     public string? CategorySnapshotJson { get; set; }
 
     public Mailbox Mailbox { get; set; } = null!;
-    public ApplicationUser RequestedBy { get; set; } = null!;
 }

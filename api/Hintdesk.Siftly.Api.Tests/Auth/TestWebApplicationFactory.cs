@@ -2,9 +2,7 @@ using Hintdesk.Siftly.Api.Data;
 using Hintdesk.Siftly.Api.Models;
 using Hintdesk.Siftly.Api.Services;
 using System.Net.Http.Json;
-using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Data.Sqlite;
@@ -19,18 +17,15 @@ namespace Hintdesk.Siftly.Api.Tests.Auth;
 public sealed class TestWebApplicationFactory : WebApplicationFactory<WeatherForecast>
 {
     private readonly SqliteConnection _connection = new("Data Source=:memory:");
-    private readonly bool _useTestAuthentication;
     private readonly bool _runBackgroundJobs;
     private readonly Action<IServiceCollection>? _configureServices;
     private readonly bool _useUtcReceivedAt;
 
     public TestWebApplicationFactory(
-        bool useTestAuthentication = true,
         bool runBackgroundJobs = false,
         Action<IServiceCollection>? configureServices = null,
         bool useUtcReceivedAt = false)
     {
-        _useTestAuthentication = useTestAuthentication;
         _runBackgroundJobs = runBackgroundJobs;
         _configureServices = configureServices;
         _useUtcReceivedAt = useUtcReceivedAt;
@@ -50,7 +45,8 @@ public sealed class TestWebApplicationFactory : WebApplicationFactory<WeatherFor
                 foreach (var descriptor in services
                     .Where(service =>
                         service.ServiceType == typeof(IHostedService) &&
-                        service.ImplementationType == typeof(SyncJobWorker))
+                        (service.ImplementationType == typeof(SyncJobWorker) ||
+                         service.ImplementationType == typeof(QueuedJobLeaseWorker)))
                     .ToArray())
                 {
                     services.Remove(descriptor);
@@ -67,18 +63,6 @@ public sealed class TestWebApplicationFactory : WebApplicationFactory<WeatherFor
                 services.RemoveAll<IImapMailboxClient>();
                 services.RemoveAll<IEmailClassifier>();
                 _configureServices(services);
-            }
-
-            if (_useTestAuthentication)
-            {
-                services.AddAuthentication(options =>
-                {
-                    options.DefaultAuthenticateScheme = TestAuthHandler.SchemeName;
-                    options.DefaultChallengeScheme = TestAuthHandler.SchemeName;
-                    options.DefaultScheme = TestAuthHandler.SchemeName;
-                }).AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(
-                    TestAuthHandler.SchemeName,
-                    _ => { });
             }
 
             services.AddAuthorization();
@@ -101,19 +85,6 @@ public sealed class TestWebApplicationFactory : WebApplicationFactory<WeatherFor
             await database.Database.EnsureCreatedAsync();
         }
 
-        using var scope = Services.CreateScope();
-        var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
-        foreach (var role in new[] { "Admin", "User" })
-        {
-            if (!await roleManager.RoleExistsAsync(role))
-            {
-                var result = await roleManager.CreateAsync(new IdentityRole(role));
-                if (!result.Succeeded)
-                {
-                    throw new InvalidOperationException($"Could not create test role '{role}'.");
-                }
-            }
-        }
     }
 
     private void ConfigureDatabase(DbContextOptionsBuilder options)
@@ -136,29 +107,29 @@ public sealed class TestWebApplicationFactory : WebApplicationFactory<WeatherFor
         }
     }
 
-    public async Task<ApplicationUser> CreateUserAsync(string email, string password, string role)
+    public async Task<Mailbox> CreateMailboxAsync(string name)
     {
         using var scope = Services.CreateScope();
-        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
-        var user = new ApplicationUser { UserName = email, Email = email, DisplayName = email };
-        var createResult = await userManager.CreateAsync(user, password);
-        if (!createResult.Succeeded)
+        var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var mailbox = new Mailbox
         {
-            throw new InvalidOperationException("Could not create the test user.");
-        }
-
-        var roleResult = await userManager.AddToRoleAsync(user, role);
-        if (!roleResult.Succeeded)
-        {
-            throw new InvalidOperationException("Could not assign the test user's role.");
-        }
-
-        return user;
+            Name = name,
+            Host = "imap.example.test",
+            Port = 993,
+            Username = name,
+        };
+        database.Mailboxes.Add(mailbox);
+        await database.SaveChangesAsync();
+        return mailbox;
     }
+
+    public void Authorize(HttpClient client, Guid mailboxId) =>
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+            "Bearer", Services.GetRequiredService<MailboxSessionTokens>().Issue(mailboxId));
 
     public async Task<string> GetAntiforgeryTokenAsync(HttpClient client)
     {
-        var response = await client.GetAsync("/api/auth/antiforgery");
+        var response = await client.GetAsync("/api/antiforgery");
         response.EnsureSuccessStatusCode();
         var body = await response.Content.ReadFromJsonAsync<AntiforgeryResponse>();
         return body?.RequestToken

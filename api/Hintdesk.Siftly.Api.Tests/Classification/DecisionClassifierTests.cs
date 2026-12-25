@@ -14,28 +14,27 @@ namespace Hintdesk.Siftly.Api.Tests.Classification;
 public sealed class DecisionClassifierTests
 {
     [Fact]
-    public async Task ClassificationUsesMailboxOwnersSettingsAndNeverFallsBackToSharedCredentials()
+    public async Task ClassificationUsesMailboxSettingsAndNeverFallsBackToSharedCredentials()
     {
         using var factory = new TestWebApplicationFactory();
         await factory.InitializeDatabaseAsync();
-        var first = await factory.CreateUserAsync("first@example.test", "StrongPassword123!", "User");
-        var second = await factory.CreateUserAsync("second@example.test", "StrongPassword123!", "User");
-        var unconfigured = await factory.CreateUserAsync("third@example.test", "StrongPassword123!", "User");
+        var first = await factory.CreateMailboxAsync("first@example.test");
+        var second = await factory.CreateMailboxAsync("second@example.test");
+        var unconfigured = await factory.CreateMailboxAsync("third@example.test");
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var protector = scope.ServiceProvider.GetRequiredService<FoundrySecretProtector>();
-        var firstStored = await database.Users.FindAsync(first.Id);
-        var secondStored = await database.Users.FindAsync(second.Id);
+        var firstStored = await database.Mailboxes.FindAsync(first.Id);
+        var secondStored = await database.Mailboxes.FindAsync(second.Id);
         firstStored!.FoundryEndpoint = "https://first.services.ai.azure.com";
         firstStored.FoundryDeploymentName = "first-model";
         firstStored.FoundryEncryptedApiKey = protector.Protect("first-key");
         secondStored!.FoundryEndpoint = "https://second.services.ai.azure.com";
         secondStored.FoundryDeploymentName = "second-model";
         secondStored.FoundryEncryptedApiKey = protector.Protect("second-key");
-        var firstMailbox = new Mailbox { OwnerUserId = first.Id, Name = "First", Host = "imap.example.test", Username = "first", EncryptedPassword = "encrypted" };
-        var secondMailbox = new Mailbox { OwnerUserId = second.Id, Name = "Second", Host = "imap.example.test", Username = "second", EncryptedPassword = "encrypted" };
-        var thirdMailbox = new Mailbox { OwnerUserId = unconfigured.Id, Name = "Third", Host = "imap.example.test", Username = "third", EncryptedPassword = "encrypted" };
-        database.Mailboxes.AddRange(firstMailbox, secondMailbox, thirdMailbox);
+        var firstMailbox = firstStored;
+        var secondMailbox = secondStored;
+        var thirdMailbox = unconfigured;
         await database.SaveChangesAsync();
 
         var requests = new List<(string Host, string Key, string Model)>();
@@ -79,23 +78,15 @@ public sealed class DecisionClassifierTests
     {
         using var factory = new TestWebApplicationFactory();
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var protector = scope.ServiceProvider.GetRequiredService<FoundrySecretProtector>();
-        var stored = await database.Users.FindAsync(owner.Id);
+        var stored = await database.Mailboxes.FindAsync(owner.Id);
         stored!.FoundryEndpoint = "https://foundry.services.ai.azure.com/api/projects/my-project";
         stored.FoundryDeploymentName = "deployment-42";
         stored.FoundryEncryptedApiKey = protector.Protect("secret-key");
-        var mailbox = new Mailbox
-        {
-            OwnerUserId = owner.Id,
-            Name = "Inbox",
-            Host = "imap.example.test",
-            Username = "owner",
-            EncryptedPassword = "encrypted",
-        };
-        database.Mailboxes.Add(mailbox);
+        var mailbox = stored;
         await database.SaveChangesAsync();
         var questionId = Guid.NewGuid().ToString("D");
         var handler = new CapturingHttpMessageHandler(async (request, cancellationToken) =>
@@ -232,7 +223,7 @@ public sealed class DecisionClassifierTests
     }
 
     [Fact]
-    public async Task AppliesStrictGreaterThanThresholdForEachCategory()
+    public async Task SelectsHighestProbabilityWithinCategoryGroup()
     {
         var decisionClient = new CapturingDecisionApiClient(questions =>
             new DecisionResponse(
@@ -262,25 +253,25 @@ public sealed class DecisionClassifierTests
             services.AddSingleton<IEmailClassifier>(new DecisionClassifier(decisionClient));
         });
         await factory.InitializeDatabaseAsync();
-        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
         var (mailboxId, aboveThresholdCategoryId) =
             await CreateMailboxWithCategoriesAsync(factory, owner.Id);
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var jobId = await scope.ServiceProvider.GetRequiredService<IJobQueue>().EnqueueAsync(
             mailboxId,
-            owner.Id,
+            "app-secret",
             SyncJobType.InitialImport,
             CancellationToken.None);
         var job = await database.SyncJobs.SingleAsync(item => item.Id == jobId);
 
         await scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>()
-            .ProcessAsync(job, (_, _, _) => Task.CompletedTask, CancellationToken.None);
+            .ProcessAsync(job, "app-secret", (_, _, _) => Task.CompletedTask, CancellationToken.None);
 
         var labels = await database.EmailLabels.AsNoTracking().ToArrayAsync();
         Assert.Single(labels);
         Assert.Equal(aboveThresholdCategoryId, labels[0].CategoryId);
-        Assert.True(labels[0].Probability > 0.5m);
+        Assert.Equal(0.50001m, labels[0].Probability);
     }
 
     [Fact]
@@ -319,29 +310,20 @@ public sealed class DecisionClassifierTests
 
     private static async Task<(Guid MailboxId, Guid AboveThresholdCategoryId)> CreateMailboxWithCategoriesAsync(
         TestWebApplicationFactory factory,
-        string ownerUserId)
+        Guid mailboxId)
     {
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var protector = scope.ServiceProvider.GetRequiredService<MailboxSecretProtector>();
-        var group = new CategoryGroup { OwnerUserId = ownerUserId, Name = "Support" };
+        var group = new CategoryGroup { MailboxId = mailboxId, Name = "Support" };
         var belowThreshold = new Category { Name = "Billing", CategoryGroup = group };
         var aboveThreshold = new Category { Name = "Technical", CategoryGroup = group };
-        var mailbox = new Mailbox
-        {
-            OwnerUserId = ownerUserId,
-            Name = "Inbox",
-            Host = "imap.example.test",
-            Port = 993,
-            Username = ownerUserId,
-            EncryptedPassword = protector.Protect("app-secret"),
-        };
+        var mailbox = await database.Mailboxes.SingleAsync(item => item.Id == mailboxId);
         mailbox.GroupAssignments.Add(new MailboxGroupAssignment
         {
             Mailbox = mailbox,
             CategoryGroup = group,
         });
-        database.AddRange(group, belowThreshold, aboveThreshold, mailbox);
+        database.AddRange(group, belowThreshold, aboveThreshold);
         await database.SaveChangesAsync();
         return (mailbox.Id, aboveThreshold.Id);
     }
