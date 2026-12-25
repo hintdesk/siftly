@@ -15,6 +15,19 @@ export interface MailboxCategoryDashboard {
   categories: MailboxCategoryCount[];
 }
 
+export interface CategoryEmail {
+  id: string;
+  sender: string;
+  subject: string;
+  receivedAt: string;
+  textBody: string;
+}
+
+export interface CategoryEmailPage {
+  totalCount: number;
+  emails: CategoryEmail[];
+}
+
 @Injectable({ providedIn: 'root' })
 export class DashboardApiService {
   private readonly http = inject(HttpClient);
@@ -23,6 +36,13 @@ export class DashboardApiService {
   getMailboxCategories(mailboxId: string): Observable<MailboxCategoryDashboard> {
     return this.http.get<MailboxCategoryDashboard>(
       `${this.apiBaseUrl}/dashboard/mailboxes/${mailboxId}/categories`,
+    );
+  }
+
+  getCategoryEmails(mailboxId: string, categoryId: string, page: number): Observable<CategoryEmailPage> {
+    return this.http.get<CategoryEmailPage>(
+      `${this.apiBaseUrl}/dashboard/mailboxes/${mailboxId}/categories/${categoryId}/emails`,
+      { params: { page } },
     );
   }
 }

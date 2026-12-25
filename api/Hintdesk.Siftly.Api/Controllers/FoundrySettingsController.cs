@@ -8,12 +8,13 @@ using Microsoft.EntityFrameworkCore;
 namespace Hintdesk.Siftly.Api.Controllers;
 
 [ApiController]
-[Authorize(Roles = "User")]
+[Authorize(Roles = "User,Admin")]
 [Route("api/foundry-settings")]
 public sealed class FoundrySettingsController(
     ApplicationDbContext database,
     CurrentUser currentUser,
-    FoundrySecretProtector protector) : ControllerBase
+    FoundrySecretProtector protector,
+    IDecisionApiClient decisionClient) : ControllerBase
 {
     [HttpGet]
     public async Task<ActionResult<FoundrySettingsResponse>> Get(CancellationToken cancellationToken)
@@ -68,5 +69,64 @@ public sealed class FoundrySettingsController(
         await database.SaveChangesAsync(cancellationToken);
 
         return Ok(new FoundrySettingsResponse(user.FoundryEndpoint, user.FoundryDeploymentName, true));
+    }
+
+    [HttpPost("test")]
+    public async Task<ActionResult<TestFoundryConnectionResponse>> Test(
+        TestFoundryConnectionRequest request,
+        CancellationToken cancellationToken)
+    {
+        var endpoint = request.Endpoint.Trim().TrimEnd('/');
+        var deploymentName = request.DeploymentName.Trim();
+        if (!FoundryEndpoint.IsValid(endpoint) || string.IsNullOrWhiteSpace(deploymentName))
+        {
+            return BadRequest(new { error = "Enter a valid Azure Foundry HTTPS project endpoint and deployment name." });
+        }
+
+        var user = await database.Users.SingleOrDefaultAsync(
+            item => item.Id == currentUser.RequireUserId(), cancellationToken);
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        var apiKey = request.ApiKey;
+        if (string.IsNullOrEmpty(apiKey))
+        {
+            if (string.IsNullOrEmpty(user.FoundryEncryptedApiKey) ||
+                !string.Equals(user.FoundryEndpoint, endpoint, StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new { error = "Provide an API key for the Foundry endpoint." });
+            }
+
+            apiKey = protector.Unprotect(user.FoundryEncryptedApiKey);
+        }
+        else if (apiKey.Any(char.IsControl))
+        {
+            return BadRequest(new { error = "Provide a valid API key for the Foundry endpoint." });
+        }
+
+        try
+        {
+            var result = await decisionClient.TestConnectionAsync(
+                endpoint,
+                deploymentName,
+                apiKey,
+                cancellationToken);
+            return Ok(new TestFoundryConnectionResponse(result.ModelName));
+        }
+        catch (HttpRequestException exception)
+        {
+            var detail = exception.StatusCode.HasValue
+                ? $"Azure Foundry returned HTTP {(int)exception.StatusCode.Value}. {exception.Message}"
+                : "Azure Foundry could not be reached.";
+            return StatusCode(StatusCodes.Status502BadGateway, new { error = detail });
+        }
+        catch (InvalidOperationException)
+        {
+            return StatusCode(
+                StatusCodes.Status502BadGateway,
+                new { error = "Azure Foundry returned an invalid response." });
+        }
     }
 }

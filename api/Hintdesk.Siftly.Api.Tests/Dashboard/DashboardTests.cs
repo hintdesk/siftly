@@ -56,6 +56,77 @@ public sealed class DashboardTests
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 
+    [Fact]
+    public async Task CategoryEmailsAreFilteredAndPagedNewestFirst()
+    {
+        using var factory = new TestWebApplicationFactory(useUtcReceivedAt: true);
+        await factory.InitializeDatabaseAsync();
+        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var (mailboxId, _, categoryIds) = await CreateTwoMailboxesWithLabelsAsync(factory, owner.Id);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var mailbox = await database.Mailboxes.SingleAsync(item => item.Id == mailboxId);
+            foreach (var existing in await database.EmailMessages.Where(item => item.MailboxId == mailboxId).ToListAsync())
+            {
+                existing.ReceivedAt = new DateTimeOffset(2026, 1, (int)existing.ImapUid, 0, 0, 0, TimeSpan.Zero);
+            }
+            for (uint i = 3; i <= 13; i++)
+            {
+                var email = CreateEmail(mailbox, i, $"Message {i}");
+                email.ReceivedAt = new DateTimeOffset(2026, 1, (int)i, 0, 0, 0, TimeSpan.Zero);
+                email.Labels.Add(new EmailLabel { CategoryId = categoryIds.Billing, ModelName = "test" });
+                database.EmailMessages.Add(email);
+            }
+            await database.SaveChangesAsync();
+        }
+        using var client = CreateUserClient(factory, owner.Id);
+
+        using var response = await client.GetAsync(
+            $"/api/dashboard/mailboxes/{mailboxId}/categories/{categoryIds.Billing}/emails?page=1");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var root = body.RootElement;
+        Assert.Equal(13, root.GetProperty("totalCount").GetInt32());
+        var emails = root.GetProperty("emails").EnumerateArray().ToArray();
+        Assert.Equal(10, emails.Length);
+        Assert.Equal("Message 13", emails[0].GetProperty("subject").GetString());
+        Assert.Equal("sender@example.test", emails[0].GetProperty("sender").GetString());
+        Assert.Equal("Email body", emails[0].GetProperty("textBody").GetString());
+        Assert.Equal("Message 4", emails[9].GetProperty("subject").GetString());
+
+        using var next = await client.GetAsync(
+            $"/api/dashboard/mailboxes/{mailboxId}/categories/{categoryIds.Billing}/emails?page=2");
+        using var nextBody = JsonDocument.Parse(await next.Content.ReadAsStringAsync());
+        Assert.Equal(new[] { "Message 3", "Second primary email", "First primary email" },
+            nextBody.RootElement.GetProperty("emails").EnumerateArray()
+                .Select(email => email.GetProperty("subject").GetString()).ToArray());
+    }
+
+    [Fact]
+    public async Task CategoryEmailsRejectForeignMailboxAndInvalidPage()
+    {
+        using var factory = new TestWebApplicationFactory();
+        await factory.InitializeDatabaseAsync();
+        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var other = await factory.CreateUserAsync("other@example.test", "StrongPassword123!", "User");
+        var (mailboxId, _, categories) = await CreateTwoMailboxesWithLabelsAsync(factory, owner.Id);
+        using var foreignClient = CreateUserClient(factory, other.Id);
+        using var ownerClient = CreateUserClient(factory, owner.Id);
+
+        using var foreignResponse = await foreignClient.GetAsync(
+            $"/api/dashboard/mailboxes/{mailboxId}/categories/{categories.Billing}/emails?page=1");
+        Assert.Equal(HttpStatusCode.NotFound, foreignResponse.StatusCode);
+        var (foreignMailboxId, _, foreignCategories) = await CreateTwoMailboxesWithLabelsAsync(factory, other.Id);
+        using var foreignCategoryResponse = await ownerClient.GetAsync(
+            $"/api/dashboard/mailboxes/{mailboxId}/categories/{foreignCategories.Billing}/emails?page=1");
+        Assert.Equal(HttpStatusCode.NotFound, foreignCategoryResponse.StatusCode);
+        Assert.NotEqual(mailboxId, foreignMailboxId);
+        using var invalidResponse = await ownerClient.GetAsync(
+            $"/api/dashboard/mailboxes/{mailboxId}/categories/{categories.Billing}/emails?page=0");
+        Assert.Equal(HttpStatusCode.BadRequest, invalidResponse.StatusCode);
+    }
+
     private static HttpClient CreateUserClient(TestWebApplicationFactory factory, string userId)
     {
         var client = factory.CreateHttpsClient();

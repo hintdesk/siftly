@@ -22,15 +22,18 @@ public sealed class TestWebApplicationFactory : WebApplicationFactory<WeatherFor
     private readonly bool _useTestAuthentication;
     private readonly bool _runBackgroundJobs;
     private readonly Action<IServiceCollection>? _configureServices;
+    private readonly bool _useUtcReceivedAt;
 
     public TestWebApplicationFactory(
         bool useTestAuthentication = true,
         bool runBackgroundJobs = false,
-        Action<IServiceCollection>? configureServices = null)
+        Action<IServiceCollection>? configureServices = null,
+        bool useUtcReceivedAt = false)
     {
         _useTestAuthentication = useTestAuthentication;
         _runBackgroundJobs = runBackgroundJobs;
         _configureServices = configureServices;
+        _useUtcReceivedAt = useUtcReceivedAt;
         Environment.SetEnvironmentVariable(
             "ConnectionStrings__DefaultConnection",
             "Server=unused;Database=Test;");
@@ -57,7 +60,7 @@ public sealed class TestWebApplicationFactory : WebApplicationFactory<WeatherFor
             services.RemoveAll<DbContextOptions<ApplicationDbContext>>();
             services.RemoveAll<IDbContextOptionsConfiguration<ApplicationDbContext>>();
             services.RemoveAll<ApplicationDbContext>();
-            services.AddDbContext<ApplicationDbContext>(options => options.UseSqlite(_connection));
+            services.AddDbContext<ApplicationDbContext>(ConfigureDatabase);
 
             if (_configureServices is not null)
             {
@@ -90,9 +93,9 @@ public sealed class TestWebApplicationFactory : WebApplicationFactory<WeatherFor
 
     public async Task InitializeDatabaseAsync()
     {
-        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseSqlite(_connection)
-            .Options;
+        var optionsBuilder = new DbContextOptionsBuilder<ApplicationDbContext>();
+        ConfigureDatabase(optionsBuilder);
+        var options = optionsBuilder.Options;
         await using (var database = new ApplicationDbContext(options))
         {
             await database.Database.EnsureCreatedAsync();
@@ -110,6 +113,26 @@ public sealed class TestWebApplicationFactory : WebApplicationFactory<WeatherFor
                     throw new InvalidOperationException($"Could not create test role '{role}'.");
                 }
             }
+        }
+    }
+
+    private void ConfigureDatabase(DbContextOptionsBuilder options)
+    {
+        options.UseSqlite(_connection);
+        if (_useUtcReceivedAt)
+        {
+            options.ReplaceService<IModelCustomizer, UtcReceivedAtModelCustomizer>();
+        }
+    }
+
+    private sealed class UtcReceivedAtModelCustomizer(ModelCustomizerDependencies dependencies)
+        : ModelCustomizer(dependencies)
+    {
+        public override void Customize(ModelBuilder modelBuilder, DbContext context)
+        {
+            base.Customize(modelBuilder, context);
+            modelBuilder.Entity<EmailMessage>().Property(email => email.ReceivedAt)
+                .HasConversion(value => value.UtcTicks, value => new DateTimeOffset(value, TimeSpan.Zero));
         }
     }
 

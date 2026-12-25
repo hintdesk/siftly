@@ -28,6 +28,10 @@ import { getApiErrorMessage } from '../../core/api/api-error';
                 placeholder="https://your-resource.services.ai.azure.com"
                 [(ngModel)]="endpoint"
                 class="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-slate-950 focus:border-teal-600 focus:outline-none focus:ring-4 focus:ring-teal-600/10" />
+              <p class="mt-1.5 text-xs text-slate-500">
+                Use the resource root or full project endpoint, for example
+                https://your-resource.services.ai.azure.com/api/projects/your-project.
+              </p>
             </div>
             <div>
               <label class="mb-1.5 block text-sm font-medium text-slate-800" for="foundry-deployment">Deployment name</label>
@@ -55,10 +59,17 @@ import { getApiErrorMessage } from '../../core/api/api-error';
             @if (successMessage()) {
               <p role="status" class="rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{{ successMessage() }}</p>
             }
-            <button type="submit" [disabled]="settingsForm.invalid || saving()"
-              class="rounded-lg bg-teal-700 px-5 py-2.5 font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-60">
-              {{ saving() ? 'Saving…' : 'Save settings' }}
-            </button>
+            <div class="flex flex-wrap gap-3">
+              <button id="foundry-test-connection" type="button" (click)="testConnection()"
+                [disabled]="settingsForm.invalid || saving() || testing()"
+                class="rounded-lg border border-slate-300 bg-white px-5 py-2.5 font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60">
+                {{ testing() ? 'Testing…' : 'Test connection' }}
+              </button>
+              <button type="submit" [disabled]="settingsForm.invalid || saving() || testing()"
+                class="rounded-lg bg-teal-700 px-5 py-2.5 font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-60">
+                {{ saving() ? 'Saving…' : 'Save settings' }}
+              </button>
+            </div>
           </form>
         }
       </div>
@@ -73,6 +84,7 @@ export class FoundrySettings implements OnInit {
   apiKey = '';
   readonly loading = signal(true);
   readonly saving = signal(false);
+  readonly testing = signal(false);
   readonly hasApiKey = signal(false);
   readonly loadError = signal('');
   readonly errorMessage = signal('');
@@ -92,7 +104,7 @@ export class FoundrySettings implements OnInit {
   }
 
   save(form: NgForm): void {
-    if (this.saving() || !this.endpoint.trim() || !this.deploymentName.trim() ||
+    if (this.saving() || this.testing() || !this.endpoint.trim() || !this.deploymentName.trim() ||
         (!this.hasApiKey() && !this.apiKey)) {
       return;
     }
@@ -118,6 +130,31 @@ export class FoundrySettings implements OnInit {
           this.errorMessage.set(getApiErrorMessage(error, 'Unable to save Foundry settings.'));
         },
       });
+  }
+
+  testConnection(): void {
+    if (this.testing() || this.saving() || !this.endpoint.trim() || !this.deploymentName.trim() ||
+        (!this.hasApiKey() && !this.apiKey)) {
+      return;
+    }
+
+    this.errorMessage.set('');
+    this.successMessage.set('');
+    this.testing.set(true);
+    this.foundry.testConnection(
+      this.endpoint.trim(),
+      this.deploymentName.trim(),
+      this.apiKey || null,
+    ).subscribe({
+      next: (result) => {
+        this.testing.set(false);
+        this.successMessage.set(`Connection successful. Model: ${result.model}.`);
+      },
+      error: (error: unknown) => {
+        this.testing.set(false);
+        this.errorMessage.set(getApiErrorMessage(error, 'Unable to connect to Azure Foundry.'));
+      },
+    });
   }
 
   private applySettings(settings: Settings): void {

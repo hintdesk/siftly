@@ -55,6 +55,20 @@ public sealed class TestEmailClassifier(
     Func<EmailMessage, IReadOnlyList<Category>, CancellationToken, Task<IReadOnlyList<CategoryProbability>>> classify)
     : IEmailClassifier
 {
+    public async Task<IReadOnlyDictionary<Guid, IReadOnlyList<CategoryProbability>>> ClassifyBatchAsync(
+        IReadOnlyList<EmailMessage> emails,
+        IReadOnlyList<Category> categories,
+        CancellationToken cancellationToken)
+    {
+        var results = new Dictionary<Guid, IReadOnlyList<CategoryProbability>>();
+        foreach (var email in emails)
+        {
+            results.Add(email.Id, await classify(email, categories, cancellationToken));
+        }
+
+        return results;
+    }
+
     public Task<IReadOnlyList<CategoryProbability>> ClassifyAsync(
         EmailMessage email,
         IReadOnlyList<Category> categories,

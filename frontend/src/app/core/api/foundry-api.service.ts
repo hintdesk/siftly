@@ -9,6 +9,10 @@ export interface FoundrySettings {
   hasApiKey: boolean;
 }
 
+export interface FoundryConnectionTestResult {
+  model: string;
+}
+
 @Injectable({ providedIn: 'root' })
 export class FoundryApiService {
   private readonly http = inject(HttpClient);
@@ -20,5 +24,16 @@ export class FoundryApiService {
 
   updateSettings(endpoint: string, deploymentName: string, apiKey: string | null): Observable<FoundrySettings> {
     return this.http.put<FoundrySettings>(this.url, { endpoint, deploymentName, apiKey });
+  }
+
+  testConnection(
+    endpoint: string,
+    deploymentName: string,
+    apiKey: string | null,
+  ): Observable<FoundryConnectionTestResult> {
+    return this.http.post<FoundryConnectionTestResult>(
+      `${this.url}/test`,
+      { endpoint, deploymentName, apiKey },
+    );
   }
 }

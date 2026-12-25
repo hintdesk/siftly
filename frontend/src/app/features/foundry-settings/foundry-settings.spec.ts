@@ -96,4 +96,34 @@ describe('Foundry settings', () => {
       hasApiKey: true,
     });
   });
+
+  it('tests the entered connection without saving settings', async () => {
+    const harness = await RouterTestingHarness.create();
+    await harness.navigateByUrl('/settings/foundry');
+    http.expectOne(`${apiBaseUrl}/foundry-settings`).flush({
+      endpoint: 'https://resource.services.ai.azure.com/api/projects/my-project',
+      deploymentName: 'decision',
+      hasApiKey: true,
+    });
+    harness.detectChanges();
+    await harness.fixture.whenStable();
+
+    const root = harness.routeNativeElement!;
+    root.querySelector<HTMLButtonElement>('#foundry-test-connection')!.click();
+
+    http.expectOne(`${apiBaseUrl}/auth/antiforgery`).flush({ requestToken: 'csrf-token' });
+    const test = http.expectOne(`${apiBaseUrl}/foundry-settings/test`);
+    expect(test.request.method).toBe('POST');
+    expect(test.request.body).toEqual({
+      endpoint: 'https://resource.services.ai.azure.com/api/projects/my-project',
+      deploymentName: 'decision',
+      apiKey: null,
+    });
+    test.flush({ model: 'Microsoft-Decision-1.1' });
+    harness.detectChanges();
+    await harness.fixture.whenStable();
+
+    expect(root.textContent).toContain('Connection successful');
+    http.expectNone(`${apiBaseUrl}/foundry-settings`);
+  });
 });

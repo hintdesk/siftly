@@ -13,6 +13,31 @@ namespace Hintdesk.Siftly.Api.Tests.Classification;
 public sealed class ResyncProcessorTests
 {
     [Fact]
+    public async Task ResyncAllClassifiesEmailsInBatchesOfOneHundred()
+    {
+        var classifier = new RecordingBatchEmailClassifier();
+        using var factory = new TestWebApplicationFactory(configureServices: services =>
+        {
+            services.AddSingleton<IImapMailboxClient>(new TestImapMailboxClient());
+            services.AddSingleton<IEmailClassifier>(classifier);
+        });
+        await factory.InitializeDatabaseAsync();
+        var owner = await factory.CreateUserAsync("owner@example.test", "StrongPassword123!", "User");
+        var (mailboxId, _, _) = await CreateMailboxWithEmailsAsync(factory, owner.Id, emailCount: 250);
+        using var scope = factory.Services.CreateScope();
+        var jobId = await scope.ServiceProvider.GetRequiredService<IJobQueue>().EnqueueAsync(
+            mailboxId, owner.Id, SyncJobType.ResyncAll, CancellationToken.None);
+        var job = await scope.ServiceProvider.GetRequiredService<IJobQueue>()
+            .ClaimNextAsync(TimeSpan.FromMinutes(2), CancellationToken.None);
+
+        await scope.ServiceProvider.GetRequiredService<ResyncProcessor>()
+            .ProcessAsync(job!, (_, _, _) => Task.CompletedTask, CancellationToken.None);
+
+        Assert.Equal(jobId, job!.Id);
+        Assert.Equal([100, 100, 50], classifier.BatchSizes);
+    }
+
+    [Fact]
     public async Task ResyncAllEnqueuesAnOwnerScopedBackgroundJob()
     {
         using var factory = new TestWebApplicationFactory();
@@ -133,7 +158,8 @@ public sealed class ResyncProcessorTests
 
     private static async Task<(Guid MailboxId, Guid[] EmailIds, Guid OldCategoryId)> CreateMailboxWithEmailsAsync(
         TestWebApplicationFactory factory,
-        string ownerUserId)
+        string ownerUserId,
+        int emailCount = 2)
     {
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -154,29 +180,18 @@ public sealed class ResyncProcessorTests
             Mailbox = mailbox,
             CategoryGroup = group,
         });
-        var emails = new[]
-        {
-            new EmailMessage
+        var emails = Enumerable.Range(1, emailCount)
+            .Select(index => new EmailMessage
             {
                 Mailbox = mailbox,
                 UidValidity = 1,
-                ImapUid = 1,
-                Sender = "one@example.test",
-                Subject = "First",
-                TextBody = "First message",
+                ImapUid = (uint)index,
+                Sender = $"sender-{index}@example.test",
+                Subject = $"Subject {index}",
+                TextBody = $"Body {index}",
                 ClassificationStatus = EmailClassificationStatus.Classified,
-            },
-            new EmailMessage
-            {
-                Mailbox = mailbox,
-                UidValidity = 1,
-                ImapUid = 2,
-                Sender = "two@example.test",
-                Subject = "Second",
-                TextBody = "Second message",
-                ClassificationStatus = EmailClassificationStatus.Classified,
-            },
-        };
+            })
+            .ToArray();
         foreach (var email in emails)
         {
             email.Labels.Add(new EmailLabel
@@ -192,5 +207,30 @@ public sealed class ResyncProcessorTests
         database.EmailMessages.AddRange(emails);
         await database.SaveChangesAsync();
         return (mailbox.Id, emails.Select(email => email.Id).ToArray(), category.Id);
+    }
+
+    private sealed class RecordingBatchEmailClassifier : IEmailClassifier
+    {
+        public List<int> BatchSizes { get; } = [];
+
+        public Task<IReadOnlyDictionary<Guid, IReadOnlyList<CategoryProbability>>> ClassifyBatchAsync(
+            IReadOnlyList<EmailMessage> emails,
+            IReadOnlyList<Category> categories,
+            CancellationToken cancellationToken)
+        {
+            BatchSizes.Add(emails.Count);
+            return Task.FromResult<IReadOnlyDictionary<Guid, IReadOnlyList<CategoryProbability>>>(
+                emails.ToDictionary(
+                    email => email.Id,
+                    _ => (IReadOnlyList<CategoryProbability>)categories
+                        .Select(category => new CategoryProbability(category.Id, 0.9, "test-model"))
+                        .ToArray()));
+        }
+
+        public Task<IReadOnlyList<CategoryProbability>> ClassifyAsync(
+            EmailMessage email,
+            IReadOnlyList<Category> categories,
+            CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Resync must use batch classification.");
     }
 }

@@ -14,7 +14,7 @@ export const routes: Routes = [
   {
     path: 'dashboard',
     canActivate: [authGuard],
-    data: { roles: ['User'] },
+    data: { roles: ['User', 'Admin'] },
     component: Dashboard,
     title: 'Category dashboard · Siftly',
   },

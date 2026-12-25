@@ -10,6 +10,8 @@ public sealed class ResyncProcessor(
     ApplicationDbContext database,
     IEmailClassifier classifier)
 {
+    private const int ClassificationBatchSize = 100;
+
     public async Task ProcessAsync(
         SyncJob job,
         Func<int, int?, CancellationToken, Task> reportProgress,
@@ -56,21 +58,34 @@ public sealed class ResyncProcessor(
             .ToArrayAsync(cancellationToken);
         await reportProgress(0, emails.Length, cancellationToken);
 
-        for (var index = 0; index < emails.Length; index++)
+        var processedCount = 0;
+        foreach (var batch in emails.Chunk(ClassificationBatchSize))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var email = emails[index];
-            var probabilities = categories.Length == 0
-                ? Array.Empty<CategoryProbability>()
-                : await classifier.ClassifyAsync(email, categories, cancellationToken);
-            var stagedLabels = CreateStagedLabels(storedJob.Id, email, categories, probabilities);
+            var batchResults = categories.Length == 0
+                ? null
+                : await classifier.ClassifyBatchAsync(batch, categories, cancellationToken);
+            var stagedLabels = new List<ResyncStagedLabel>();
+            foreach (var email in batch)
+            {
+                var probabilities = categories.Length == 0
+                    ? Array.Empty<CategoryProbability>()
+                    : batchResults!.TryGetValue(email.Id, out var result)
+                        ? result
+                        : throw new InvalidOperationException(
+                            $"The classifier omitted email '{email.Id}' from the batch response.");
+                stagedLabels.AddRange(
+                    CreateStagedLabels(storedJob.Id, email, categories, probabilities));
+            }
+
             if (stagedLabels.Count > 0)
             {
                 database.ResyncStagedLabels.AddRange(stagedLabels);
                 await database.SaveChangesAsync(cancellationToken);
             }
 
-            await reportProgress(index + 1, emails.Length, cancellationToken);
+            processedCount += batch.Length;
+            await reportProgress(processedCount, emails.Length, cancellationToken);
         }
 
         var existingCategoryIds = await database.Categories

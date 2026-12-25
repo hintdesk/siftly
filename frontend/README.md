@@ -2,6 +2,11 @@
 
 This project was generated using [Angular CLI](https://github.com/angular/angular-cli) version 22.3.2.
 
+## Category dashboard
+
+Select a mailbox and then a category to see its classified emails. Messages
+are ordered newest first and displayed 10 per page.
+
 ## Development server
 
 The frontend sends `/api` requests to its own origin. Start the API with its

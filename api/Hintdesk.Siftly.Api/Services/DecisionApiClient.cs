@@ -1,4 +1,6 @@
 using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Hintdesk.Siftly.Api.Contracts;
 using Hintdesk.Siftly.Api.Data;
@@ -12,7 +14,27 @@ public sealed class DecisionApiClient(
     FoundrySecretProtector protector)
     : IDecisionApiClient
 {
-    private const string DecisionPath = "/providers/microsoft/v1/systemone";
+    private static readonly JsonSerializerOptions JsonOptions = JsonSerializerOptions.Web;
+
+    public Task<DecisionResponse> TestConnectionAsync(
+        string endpoint,
+        string deploymentName,
+        string apiKey,
+        CancellationToken cancellationToken)
+    {
+        var questions = new Dictionary<string, DecisionQuestion>(StringComparer.Ordinal)
+        {
+            ["connection-test"] = new(
+                "noul",
+                "Can the configured Azure Foundry deployment return a decision?",
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["true"] = "The deployment is reachable and returned a valid response.",
+                    ["false"] = "The deployment could not return a valid response.",
+                }),
+        };
+        return EvaluateAsync(endpoint, deploymentName, apiKey, "{}", questions, cancellationToken);
+    }
 
     public async Task<DecisionResponse> EvaluateAsync(
         Guid mailboxId,
@@ -39,20 +61,41 @@ public sealed class DecisionApiClient(
         }
 
         var apiKey = protector.Unprotect(settings.FoundryEncryptedApiKey);
+        return await EvaluateAsync(
+            settings.FoundryEndpoint,
+            settings.FoundryDeploymentName,
+            apiKey,
+            state,
+            questions,
+            cancellationToken);
+    }
 
+    private async Task<DecisionResponse> EvaluateAsync(
+        string endpoint,
+        string deploymentName,
+        string apiKey,
+        string state,
+        IReadOnlyDictionary<string, DecisionQuestion> questions,
+        CancellationToken cancellationToken)
+    {
         using var request = new HttpRequestMessage(
             HttpMethod.Post,
-            new Uri(settings.FoundryEndpoint.TrimEnd('/') + DecisionPath));
+            FoundryEndpoint.BuildSystemOneUri(endpoint));
         request.Headers.Add("api-key", apiKey);
         request.Headers.Accept.ParseAdd("application/json");
-        request.Content = JsonContent.Create(
-            new DecisionApiRequest(settings.FoundryDeploymentName, state, questions));
+        var payload = JsonSerializer.Serialize(
+            new DecisionApiRequest(deploymentName, state, questions),
+            JsonOptions);
+        request.Content = new ByteArrayContent(Encoding.UTF8.GetBytes(payload));
+        request.Content.Headers.ContentType =
+            new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
 
         using var response = await httpClient.SendAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
+            var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
             throw new HttpRequestException(
-                $"Microsoft Decision returned HTTP {(int)response.StatusCode}.",
+                $"Microsoft Decision returned HTTP {(int)response.StatusCode}. {responseBody}",
                 inner: null,
                 response.StatusCode);
         }

@@ -8,6 +8,45 @@ public sealed class DashboardService(
     ApplicationDbContext database,
     CurrentUser currentUser)
 {
+    public async Task<CategoryEmailPage?> GetCategoryEmailsAsync(
+        Guid mailboxId,
+        Guid categoryId,
+        int page,
+        CancellationToken cancellationToken)
+    {
+        var ownerUserId = currentUser.RequireUserId();
+        var mailboxExists = await database.Mailboxes.AnyAsync(
+            mailbox => mailbox.Id == mailboxId && mailbox.OwnerUserId == ownerUserId,
+            cancellationToken);
+        var categoryExists = await database.Categories.AnyAsync(
+            category => category.Id == categoryId && category.CategoryGroup.OwnerUserId == ownerUserId,
+            cancellationToken);
+        if (!mailboxExists || !categoryExists)
+        {
+            return null;
+        }
+
+        var labels = database.EmailLabels.AsNoTracking().Where(label =>
+            label.CategoryId == categoryId &&
+            label.EmailMessage.MailboxId == mailboxId &&
+            label.EmailMessage.Mailbox.OwnerUserId == ownerUserId &&
+            label.Category.CategoryGroup.OwnerUserId == ownerUserId);
+        var totalCount = await labels.CountAsync(cancellationToken);
+        var emails = await labels
+            .OrderByDescending(label => label.EmailMessage.ReceivedAt)
+            .ThenByDescending(label => label.EmailMessageId)
+            .Skip((page - 1) * 10)
+            .Take(10)
+            .Select(label => new CategoryEmail(
+                label.EmailMessage.Id,
+                label.EmailMessage.Sender,
+                label.EmailMessage.Subject,
+                label.EmailMessage.ReceivedAt,
+                label.EmailMessage.TextBody))
+            .ToListAsync(cancellationToken);
+        return new CategoryEmailPage(totalCount, emails);
+    }
+
     public async Task<MailboxCategoryDashboardResponse?> GetMailboxCategoriesAsync(
         Guid mailboxId,
         CancellationToken cancellationToken)

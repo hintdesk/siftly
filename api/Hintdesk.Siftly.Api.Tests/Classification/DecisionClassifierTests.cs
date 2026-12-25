@@ -45,6 +45,10 @@ public sealed class DecisionClassifierTests
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
             requests.Add((request.RequestUri!.Host, request.Headers.GetValues("api-key").Single(),
                 body.RootElement.GetProperty("model").GetString()!));
+            var questionName = body.RootElement.GetProperty("questions")
+                .EnumerateObject()
+                .Single()
+                .Name;
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(JsonSerializer.Serialize(new
@@ -52,7 +56,7 @@ public sealed class DecisionClassifierTests
                     model = "Microsoft-Decision-1.1",
                     answers = new Dictionary<string, object>
                     {
-                        [category.Id.ToString("D")] = new { type = "noul", noul = 0.75 },
+                        [questionName] = new { type = "noul", noul = 0.75 },
                     },
                 })),
             };
@@ -80,7 +84,7 @@ public sealed class DecisionClassifierTests
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var protector = scope.ServiceProvider.GetRequiredService<FoundrySecretProtector>();
         var stored = await database.Users.FindAsync(owner.Id);
-        stored!.FoundryEndpoint = "https://foundry.services.ai.azure.com";
+        stored!.FoundryEndpoint = "https://foundry.services.ai.azure.com/api/projects/my-project";
         stored.FoundryDeploymentName = "deployment-42";
         stored.FoundryEncryptedApiKey = protector.Protect("secret-key");
         var mailbox = new Mailbox
@@ -164,15 +168,67 @@ public sealed class DecisionClassifierTests
         Assert.Equal(2, client.Questions!.Count);
         Assert.All(categories, category =>
         {
-            var question = client.Questions[category.Id.ToString("D")];
+            var question = client.Questions[$"{email.Id:D}::{category.Id:D}"];
             Assert.Equal("noul", question.Type);
             Assert.Contains(category.Name, question.Instructions, StringComparison.Ordinal);
             Assert.Contains(category.Description!, question.Criteria!["true"], StringComparison.Ordinal);
         });
         using var state = JsonDocument.Parse(client.State!);
-        Assert.Equal(email.Sender, state.RootElement.GetProperty("sender").GetString());
-        Assert.Equal(email.Subject, state.RootElement.GetProperty("subject").GetString());
-        Assert.Equal(email.TextBody, state.RootElement.GetProperty("body").GetString());
+        var serializedEmail = state.RootElement.GetProperty("emails")[0];
+        Assert.Equal(email.Sender, serializedEmail.GetProperty("sender").GetString());
+        Assert.Equal(email.Subject, serializedEmail.GetProperty("subject").GetString());
+        Assert.Equal(email.TextBody, serializedEmail.GetProperty("body").GetString());
+    }
+
+    [Fact]
+    public async Task ClassifiesAllEmailCategoryPairsInOneDecisionRequest()
+    {
+        var client = new CapturingDecisionApiClient();
+        var classifier = new DecisionClassifier(client);
+        var categories = Enumerable.Range(1, 3)
+            .Select(index => new Category { Name = $"Category {index}" })
+            .ToArray();
+        var emails = Enumerable.Range(1, 10)
+            .Select(index => new EmailMessage
+            {
+                Id = Guid.NewGuid(),
+                Sender = $"sender-{index}@example.test",
+                Subject = $"Subject {index}",
+                TextBody = $"Body {index}",
+            })
+            .ToArray();
+
+        var result = await classifier.ClassifyBatchAsync(
+            emails,
+            categories,
+            CancellationToken.None);
+
+        Assert.Equal(30, client.Questions!.Count);
+        using var state = JsonDocument.Parse(client.State!);
+        Assert.Equal(10, state.RootElement.GetProperty("emails").GetArrayLength());
+        Assert.Equal(10, result.Count);
+        Assert.All(result.Values, probabilities => Assert.Equal(3, probabilities.Count));
+    }
+
+    [Fact]
+    public async Task SplitsHundredEmailBatchToStayWithinDecisionQuestionLimit()
+    {
+        var client = new CapturingDecisionApiClient();
+        var classifier = new DecisionClassifier(client);
+        var categories = Enumerable.Range(1, 3)
+            .Select(index => new Category { Name = $"Category {index}" })
+            .ToArray();
+        var emails = Enumerable.Range(1, 100)
+            .Select(index => new EmailMessage { Id = Guid.NewGuid(), Subject = $"Subject {index}" })
+            .ToArray();
+
+        var result = await classifier.ClassifyBatchAsync(
+            emails,
+            categories,
+            CancellationToken.None);
+
+        Assert.Equal([85, 15], client.StateBatchSizes);
+        Assert.Equal(100, result.Count);
     }
 
     [Fact]
@@ -296,6 +352,19 @@ public sealed class DecisionClassifierTests
     {
         public string? State { get; private set; }
         public IReadOnlyDictionary<string, DecisionQuestion>? Questions { get; private set; }
+        public List<int> StateBatchSizes { get; } = [];
+
+        public Task<DecisionResponse> TestConnectionAsync(
+            string endpoint,
+            string deploymentName,
+            string apiKey,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(new DecisionResponse(
+                "microsoft-decision-1.1",
+                new Dictionary<string, DecisionAnswer>()));
+        }
 
         public Task<DecisionResponse> EvaluateAsync(
             Guid mailboxId,
@@ -306,6 +375,11 @@ public sealed class DecisionClassifierTests
             cancellationToken.ThrowIfCancellationRequested();
             State = state;
             Questions = questions;
+            using var stateDocument = JsonDocument.Parse(state);
+            var batchSize = stateDocument.RootElement.TryGetProperty("emails", out var emails)
+                ? emails.GetArrayLength()
+                : 1;
+            StateBatchSizes.Add(batchSize);
             var response = createResponse?.Invoke(questions)
                 ?? new DecisionResponse(
                     "microsoft-decision-1.1",

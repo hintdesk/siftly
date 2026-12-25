@@ -22,8 +22,8 @@ does not download the application from Git.
    traffic to the backend; the application uses Secure authentication cookies.
 3. Create a namespace and a Kubernetes Secret named `siftly-api-secrets` in it
    using your approved secret manager. The Secret must contain
-   `ConnectionStrings__DefaultConnection` for a reachable SQL Server.
-   LocalDB cannot be used from the Linux container. To bootstrap the first
+   `ConnectionStrings__DefaultConnection` for a reachable PostgreSQL database.
+   To bootstrap the first
    administrator, also supply both `InitialAdmin__Username` and
    `InitialAdmin__Password`; omit both if an administrator already exists.
    Do not put secret values in Git, Helm values, or command-line arguments.
@@ -60,4 +60,4 @@ helm upgrade --install siftly oci://<helm-registry>/bitnamicharts/aspnet-core `
 The PVC is separate from the Helm release; do not delete it during upgrades
 or uninstall. The values use one replica and `Recreate` to avoid concurrent
 pods sharing a ReadWriteOnce volume. TCP probes check only that the API port
-is listening; they do not prove that SQL Server or Azure is healthy.
+is listening; they do not prove that PostgreSQL or Azure is healthy.
