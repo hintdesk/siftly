@@ -47,11 +47,6 @@
                 <button type="button" role="menuitem" class="menu-item" (click)="go('/dashboard')">
                   <app-icon name="dashboard" class="text-slate-400" /> Dashboard
                 </button>
-                <button id="menu-sync" type="button" role="menuitem" class="menu-item" [disabled]="jobs.busy()" (click)="startJob('sync')">
-                  <app-icon name="sync" class="text-slate-400" />
-                  <span class="flex-1">Sync</span>
-                  <span class="text-xs text-slate-400">New mail</span>
-                </button>
                 <button id="menu-resync-all" type="button" role="menuitem" class="menu-item" [disabled]="jobs.busy()" (click)="startJob('resync-all')">
                   <app-icon name="refresh" class="text-slate-400" />
                   <span class="flex-1">Resync all</span>

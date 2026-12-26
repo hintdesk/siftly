@@ -63,18 +63,23 @@ function emailPreview(body: string): string {
             <p class="mt-1 text-sm text-slate-500">{{ mailbox.username }}</p>
           }
         </div>
-        @if (dashboard(); as data) {
-          <dl class="flex gap-3">
-            <div class="card px-4 py-2.5">
-              <dt class="text-xs font-medium text-slate-500">Emails</dt>
-              <dd class="text-lg font-semibold tabular-nums text-slate-900">{{ data.totalEmails }}</dd>
-            </div>
-            <div class="card px-4 py-2.5">
-              <dt class="text-xs font-medium text-slate-500">Categories</dt>
-              <dd class="text-lg font-semibold tabular-nums text-slate-900">{{ data.categories.length }}</dd>
-            </div>
-          </dl>
-        }
+        <div class="flex flex-wrap items-center gap-3">
+          @if (dashboard(); as data) {
+            <dl class="flex gap-3">
+              <div class="card px-4 py-2.5">
+                <dt class="text-xs font-medium text-slate-500">Emails</dt>
+                <dd class="text-lg font-semibold tabular-nums text-slate-900">{{ data.totalEmails }}</dd>
+              </div>
+              <div class="card px-4 py-2.5">
+                <dt class="text-xs font-medium text-slate-500">Categories</dt>
+                <dd class="text-lg font-semibold tabular-nums text-slate-900">{{ data.categories.length }}</dd>
+              </div>
+            </dl>
+          }
+          <button id="dashboard-sync" type="button" class="btn-primary" [disabled]="jobs.busy()" (click)="jobs.start('sync')">
+            <app-icon name="sync" [class.animate-spin]="jobs.busy()" /> {{ jobs.busy() ? 'Syncing…' : 'Sync' }}
+          </button>
+        </div>
       </div>
 
       @if (errorMessage()) {
@@ -98,7 +103,7 @@ function emailPreview(body: string): string {
             <h2 class="mt-4 font-semibold text-slate-900">No classified emails yet.</h2>
             <p class="mt-1 max-w-md text-sm text-slate-500">
               Add categories in <a routerLink="/settings/categories" class="font-medium text-indigo-600 hover:text-indigo-500">Settings</a>,
-              then run Sync from the account menu.
+              then click Sync.
             </p>
           </div>
         } @else {
@@ -230,7 +235,7 @@ export class Dashboard implements OnInit, OnDestroy {
   private readonly dashboardApi = inject(DashboardApiService);
   private readonly categoryApi = inject(CategoryApiService);
   private readonly session = inject(MailboxSessionService);
-  private readonly jobs = inject(MailboxJobsService);
+  protected readonly jobs = inject(MailboxJobsService);
   private readonly destroyRef = inject(DestroyRef);
 
   mailboxes = signal<Mailbox[]>([]);

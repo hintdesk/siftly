@@ -94,7 +94,37 @@ describe('Dashboard', () => {
     });
 
     expect(fixture.nativeElement.textContent).toContain('No classified emails yet.');
+    expect(fixture.nativeElement.textContent).toContain('then click Sync.');
+    expect(fixture.nativeElement.textContent).not.toContain('account menu');
     expect(cards(fixture)).toHaveLength(0);
+  });
+
+  it('starts a sync from the dashboard button and disables it while the job runs', () => {
+    const fixture = render({ mailboxId: 'mailbox-1', totalEmails: 0, categories: [] });
+    const button = () => fixture.nativeElement.querySelector('#dashboard-sync') as HTMLButtonElement;
+    expect(button().textContent?.trim()).toBe('Sync');
+    expect(button().disabled).toBe(false);
+
+    button().click();
+    fixture.detectChanges();
+    expect(button().disabled).toBe(true);
+    expect(button().textContent?.trim()).toBe('Syncing…');
+    http.expectOne(`${apiBaseUrl}/antiforgery`).flush({ requestToken: 'csrf' });
+    const sync = http.expectOne(`${apiBaseUrl}/mailboxes/mailbox-1/sync`);
+    expect(sync.request.body).toEqual({ password: 'secret' });
+    sync.flush({ jobId: 'job1' });
+    fixture.detectChanges();
+    expect(button().disabled).toBe(true);
+
+    TestBed.inject(MailboxJobsService).report({ id: 'job1', mailboxId: 'mailbox-1', type: 1,
+      status: SyncJobStatus.Succeeded, completedItems: 0, totalItems: 0, createdAt: '', startedAt: null,
+      completedAt: null, errorSummary: null });
+    fixture.detectChanges();
+    http.match(categoriesUrl).forEach((request) => request.flush({ mailboxId: 'mailbox-1', totalEmails: 0, categories: [] }));
+    http.match(`${apiBaseUrl}/category-groups`).forEach((request) => request.flush([]));
+    fixture.detectChanges();
+    expect(button().disabled).toBe(false);
+    expect(button().textContent?.trim()).toBe('Sync');
   });
 
   it('shows the selected category emails in a table and loads the next page', () => {

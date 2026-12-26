@@ -37,7 +37,7 @@ describe('mailbox routes', () => {
     expect(TestBed.inject(Router).url).toBe('/settings/categories');
   });
 
-  it('offers sync, resync, settings and lock in the account menu', async () => {
+  it('offers resync, settings and lock in the account menu but not sync', async () => {
     const session = TestBed.inject(MailboxSessionService);
     session.establish('m1', 'secret', 'token');
     session.mailboxName.set('Work');
@@ -53,14 +53,15 @@ describe('mailbox routes', () => {
     expect(root.querySelector('#account-menu')).toBeNull();
     open();
     expect(root.querySelector('#account-menu')?.textContent).toContain('Work');
+    expect(root.querySelector('#menu-sync')).toBeNull();
 
-    root.querySelector<HTMLButtonElement>('#menu-sync')!.click();
+    root.querySelector<HTMLButtonElement>('#menu-resync-all')!.click();
     fixture.detectChanges();
     expect(root.querySelector('#account-menu')).toBeNull();
     http.expectOne('/api/antiforgery').flush({ requestToken: 'csrf' });
-    const sync = http.expectOne('/api/mailboxes/m1/sync');
-    expect(sync.request.body).toEqual({ password: 'secret' });
-    sync.flush({ jobId: 'job1' });
+    const resync = http.expectOne('/api/mailboxes/m1/resync-all');
+    expect(resync.request.body).toEqual({ password: 'secret' });
+    resync.flush({ jobId: 'job1' });
     fixture.detectChanges();
     await new Promise((resolve) => setTimeout(resolve, 0));
     http.expectOne('/api/sync-jobs/job1').flush({ id: 'job1', mailboxId: 'm1', type: 1, status: 1,
