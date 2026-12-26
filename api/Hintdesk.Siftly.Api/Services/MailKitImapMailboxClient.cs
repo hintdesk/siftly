@@ -61,7 +61,7 @@ public sealed class MailKitImapMailboxClient : IImapMailboxClient
         }
     }
 
-    public async Task<long> FetchSinceBatchesAsync(
+    public async Task<MailboxCursor> FetchSinceBatchesAsync(
         ImapConnectionSettings connection,
         DateOnly since,
         int batchSize,
@@ -75,6 +75,12 @@ public sealed class MailKitImapMailboxClient : IImapMailboxClient
         {
             var inbox = client.Inbox;
             var uidValidity = inbox.UidValidity;
+            uint? highestUid = inbox.UidNext is { } uidNext ? uidNext.Id - 1 : null;
+            if (highestUid is null && inbox.Count > 0)
+            {
+                var all = await inbox.SearchAsync(SearchQuery.All, cancellationToken);
+                highestUid = all.Count == 0 ? null : all.Max(uid => uid.Id);
+            }
             var uids = inbox.Count == 0
                 ? []
                 : await inbox.SearchAsync(
@@ -91,7 +97,7 @@ public sealed class MailKitImapMailboxClient : IImapMailboxClient
             {
                 throw new InvalidOperationException("The mailbox changed during download.");
             }
-            return uidValidity;
+            return new MailboxCursor(uidValidity, highestUid is 0 ? null : highestUid);
         }
         finally
         {
@@ -181,10 +187,19 @@ public sealed class MailKitImapMailboxClient : IImapMailboxClient
             var message = await MimeMessage.LoadAsync(stream, token);
             messages.Add(ToImapEmail(uid.Id, message));
         }, cancellationToken);
-        if (messages.Count != uids.Count ||
-            !messages.Select(message => message.Uid).ToHashSet().SetEquals(uids.Select(uid => uid.Id)))
+        return CheckDownloadedBatch(uids.Select(uid => uid.Id).ToArray(), messages);
+    }
+
+    public static IReadOnlyList<ImapEmail> CheckDownloadedBatch(
+        IReadOnlyCollection<uint> requestedUids,
+        IReadOnlyCollection<ImapEmail> messages)
+    {
+        // Messages expunged after the search simply aren't returned; skip them.
+        var requested = requestedUids.ToHashSet();
+        var seen = new HashSet<uint>();
+        if (messages.Any(message => !requested.Contains(message.Uid) || !seen.Add(message.Uid)))
         {
-            throw new InvalidOperationException("The mailbox changed while messages were being downloaded.");
+            throw new InvalidOperationException("The mailbox returned unexpected messages during download.");
         }
         return messages.OrderBy(message => message.Uid).ToArray();
     }

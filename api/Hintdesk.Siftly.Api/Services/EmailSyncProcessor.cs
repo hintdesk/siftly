@@ -71,12 +71,24 @@ public sealed class EmailSyncProcessor(
         else
         {
             await reportProgress(0, null, cancellationToken);
-            await imapClient.FetchSinceBatchesAsync(
+            var cursor = await imapClient.FetchSinceBatchesAsync(
                 settings,
                 mailbox.SyncFromDate,
                 BatchSize,
                 (batch, token) => ImportBatchAsync(run, batch, token),
                 cancellationToken);
+            // Advance past older mail that was deliberately skipped, so the next Sync
+            // does not fall back to downloading the whole inbox.
+            if (mailbox.LastUidValidity != cursor.UidValidity)
+            {
+                mailbox.LastUidValidity = cursor.UidValidity;
+                mailbox.LastSyncedUid = null;
+            }
+            if (cursor.LastUid is { } highestUid)
+            {
+                mailbox.LastSyncedUid = Math.Max(mailbox.LastSyncedUid ?? 0, highestUid);
+            }
+            await database.SaveChangesAsync(cancellationToken);
             if (run.CompletedCount == 0)
             {
                 await reportProgress(0, 0, cancellationToken);

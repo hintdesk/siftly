@@ -25,7 +25,8 @@ public interface IImapMailboxClient
         MailboxCursor cursor,
         CancellationToken cancellationToken);
 
-    Task<long> FetchSinceBatchesAsync(
+    /// <returns>The inbox UIDVALIDITY and the highest UID that existed when the download started.</returns>
+    Task<MailboxCursor> FetchSinceBatchesAsync(
         ImapConnectionSettings connection,
         DateOnly since,
         int batchSize,

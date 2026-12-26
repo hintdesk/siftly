@@ -38,7 +38,7 @@ public sealed class TestImapMailboxClient : IImapMailboxClient
         return Task.FromResult(NewResult);
     }
 
-    public async Task<long> FetchSinceBatchesAsync(
+    public async Task<MailboxCursor> FetchSinceBatchesAsync(
         ImapConnectionSettings connection,
         DateOnly since,
         int batchSize,
@@ -71,7 +71,9 @@ public sealed class TestImapMailboxClient : IImapMailboxClient
             }
             await processBatch(imapBatch, cancellationToken);
         }
-        return SinceResult.UidValidity;
+        return new MailboxCursor(
+            SinceResult.UidValidity,
+            SinceResult.Messages.Count == 0 ? null : SinceResult.Messages.Max(message => message.Uid));
     }
 }
 

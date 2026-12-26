@@ -133,6 +133,34 @@ public sealed class ResyncAllTests
     }
 
     [Fact]
+    public async Task ImportWithNoEmailsSinceDateStillSetsCursorToServerHighestUid()
+    {
+        var imap = new TestImapMailboxClient
+        {
+            SinceResult = new ImapFetchResult(4, [Message(1, SyncFrom.AddDays(-5)), Message(3, SyncFrom.AddDays(-2))]),
+            NewResult = new ImapFetchResult(4, []),
+        };
+        using var factory = CreateFactory(imap, new RecordingBatchEmailClassifier());
+        await factory.InitializeDatabaseAsync();
+        var owner = await factory.CreateMailboxAsync("owner@example.test");
+        var (mailboxId, _, _) = await CreateMailboxWithEmailsAsync(factory, owner.Id, 1);
+        using var scope = factory.Services.CreateScope();
+        var job = await EnqueueAsync(scope, mailboxId, "app-secret");
+        await Handler(scope).ExecuteAsync(job, "app-secret", (_, _, _) => Task.CompletedTask, CancellationToken.None);
+        var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        await database.SyncJobs.Where(item => item.Id == job.Id)
+            .ExecuteUpdateAsync(updates => updates.SetProperty(item => item.Status, SyncJobStatus.Succeeded));
+        var syncJobId = await scope.ServiceProvider.GetRequiredService<IJobQueue>()
+            .EnqueueAsync(mailboxId, "app-secret", SyncJobType.Sync, CancellationToken.None);
+        var syncJob = await database.SyncJobs.SingleAsync(item => item.Id == syncJobId);
+
+        await scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>()
+            .ProcessAsync(syncJob, "app-secret", (_, _, _) => Task.CompletedTask, CancellationToken.None);
+
+        Assert.Equal(new MailboxCursor(4, 3), imap.LastCursor);
+    }
+
+    [Fact]
     public async Task ResyncAllClassificationFailureKeepsEmailsAsFailedAndFailsJob()
     {
         var imap = new TestImapMailboxClient
