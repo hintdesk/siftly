@@ -10,6 +10,7 @@ export interface Mailbox {
   port: number;
   username: string;
   categoryGroupIds: string[];
+  syncFromDate: string;
 }
 
 export interface MailboxRequest {
@@ -19,6 +20,7 @@ export interface MailboxRequest {
   username: string;
   password: string;
   categoryGroupIds: string[];
+  syncFromDate: string;
 }
 
 export interface MailboxCreated {

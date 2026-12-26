@@ -7,6 +7,7 @@ import { Mailbox, MailboxApiService } from '../../core/api/mailbox-api.service';
 import { MailboxSessionService } from '../../core/auth/mailbox-session.service';
 import { MailboxJobsService } from '../../core/jobs/mailbox-jobs.service';
 import { Icon } from '../../shared/icon';
+import { syncFromDateHint, todayIsoDate } from '../../shared/sync-from-date';
 
 @Component({
   selector: 'app-connection-settings',
@@ -43,6 +44,12 @@ import { Icon } from '../../shared/icon';
             <div class="sm:col-span-2">
               <label for="edit-username" class="field-label">Username</label>
               <input id="edit-username" name="editUsername" required maxlength="320" [(ngModel)]="editUsername" class="field-input" />
+            </div>
+            <div class="sm:col-span-2">
+              <label for="edit-sync-from" class="field-label">Sync from</label>
+              <input id="edit-sync-from" name="editSyncFromDate" type="date" required [max]="today"
+                [(ngModel)]="editSyncFromDate" class="field-input sm:max-w-xs" />
+              <p class="field-hint">{{ syncFromDateHint }}</p>
             </div>
           </div>
           <div class="flex justify-end gap-3 rounded-b-2xl border-t border-slate-100 bg-slate-50/60 px-6 py-4">
@@ -97,6 +104,9 @@ export class ConnectionSettings implements OnInit {
   editHost = '';
   editPort = 993;
   editUsername = '';
+  editSyncFromDate = '';
+  protected readonly today = todayIsoDate();
+  protected readonly syncFromDateHint = syncFromDateHint;
 
   ngOnInit(): void {
     const id = this.session.mailboxId();
@@ -112,17 +122,19 @@ export class ConnectionSettings implements OnInit {
     this.editHost = mailbox.host;
     this.editPort = mailbox.port;
     this.editUsername = mailbox.username;
+    this.editSyncFromDate = mailbox.syncFromDate;
   }
 
   saveMailbox(): void {
     const mailbox = this.mailbox();
     const credentials = mailbox && this.session.credentialsFor(mailbox.id);
     if (!mailbox || !credentials || this.saving() || this.jobs.busy() ||
-        !this.editName.trim() || !this.editHost.trim() || !this.editUsername.trim() ||
+        !this.editName.trim() || !this.editHost.trim() || !this.editUsername.trim() || !this.editSyncFromDate ||
         !Number.isInteger(this.editPort) || this.editPort < 1 || this.editPort > 65535) return;
     const version = this.session.version;
     const request = { name: this.editName.trim(), host: this.editHost.trim(), port: this.editPort,
-      username: this.editUsername.trim(), password: credentials.password, categoryGroupIds: [...mailbox.categoryGroupIds] };
+      username: this.editUsername.trim(), password: credentials.password, categoryGroupIds: [...mailbox.categoryGroupIds],
+      syncFromDate: this.editSyncFromDate };
     this.saving.set(true);
     this.errorMessage.set('');
     this.successMessage.set('');
@@ -130,7 +142,8 @@ export class ConnectionSettings implements OnInit {
       next: () => {
         this.saving.set(false);
         if (this.session.version !== version) return;
-        this.mailbox.set({ ...mailbox, name: request.name, host: request.host, port: request.port, username: request.username });
+        this.mailbox.set({ ...mailbox, name: request.name, host: request.host, port: request.port, username: request.username,
+          syncFromDate: request.syncFromDate });
         this.session.mailboxName.set(request.name);
         this.successMessage.set('Connection saved.');
       },

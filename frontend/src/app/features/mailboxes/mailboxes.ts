@@ -7,6 +7,7 @@ import { MailboxSessionService } from '../../core/auth/mailbox-session.service';
 import { Autofocus } from '../../shared/autofocus';
 import { Icon } from '../../shared/icon';
 import { avatarGradient, initialOf } from '../../shared/palette';
+import { defaultSyncFromDate, syncFromDateHint, todayIsoDate } from '../../shared/sync-from-date';
 
 @Component({
   imports: [FormsModule, Icon, Autofocus],
@@ -135,6 +136,12 @@ import { avatarGradient, initialOf } from '../../shared/palette';
                 [(ngModel)]="password" class="field-input" />
               <p class="field-hint">Never stored on the server. It is lost when this tab closes or refreshes.</p>
             </div>
+            <div>
+              <label class="field-label" for="connect-sync-from">Sync from</label>
+              <input id="connect-sync-from" name="syncFromDate" type="date" required [max]="today"
+                [(ngModel)]="syncFromDate" class="field-input" />
+              <p class="field-hint">{{ syncFromDateHint }}</p>
+            </div>
             @if (errorMessage()) {
               <p role="alert" class="alert-error"><app-icon name="alert" class="mt-0.5" /> {{ errorMessage() }}</p>
             }
@@ -169,7 +176,9 @@ export class Mailboxes implements OnInit {
   port = 993;
   username = '';
   password = '';
-
+  syncFromDate = defaultSyncFromDate();
+  protected readonly today = todayIsoDate();
+  protected readonly syncFromDateHint = syncFromDateHint;
   ngOnInit(): void {
     this.api.listMailboxes().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (mailboxes) => { this.mailboxes.set(mailboxes); this.loading.set(false); },
@@ -226,9 +235,9 @@ export class Mailboxes implements OnInit {
 
   createMailbox(): void {
     if (this.busy() || !this.name.trim() || !this.host.trim() || !this.username.trim() || !this.password ||
-        !Number.isInteger(this.port) || this.port < 1 || this.port > 65535) return;
+        !this.syncFromDate || !Number.isInteger(this.port) || this.port < 1 || this.port > 65535) return;
     const request = { name: this.name.trim(), host: this.host.trim(), port: this.port,
-      username: this.username.trim(), password: this.password, categoryGroupIds: [] };
+      username: this.username.trim(), password: this.password, categoryGroupIds: [], syncFromDate: this.syncFromDate };
     const generation = this.session.lock();
     this.password = '';
     this.errorMessage.set('');

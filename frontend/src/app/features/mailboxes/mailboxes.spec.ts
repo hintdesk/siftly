@@ -41,16 +41,36 @@ describe('Mailbox landing', () => {
     const fixture = TestBed.createComponent(Mailboxes);
     fixture.detectChanges();
     http.expectOne('/api/mailboxes/public').flush([]);
-    Object.assign(fixture.componentInstance, { name: 'Work', host: 'imap.example', port: 993, username: 'user', password: 'secret' });
+    Object.assign(fixture.componentInstance, { name: 'Work', host: 'imap.example', port: 993, username: 'user', password: 'secret', syncFromDate: '2026-01-15' });
     fixture.componentInstance.createMailbox();
     http.expectOne('/api/antiforgery').flush({ requestToken: 'csrf' });
     const request = http.expectOne('/api/mailboxes');
-    expect(request.request.body).toEqual({ name: 'Work', host: 'imap.example', port: 993, username: 'user', password: 'secret', categoryGroupIds: [] });
+    expect(request.request.body).toEqual({ name: 'Work', host: 'imap.example', port: 993, username: 'user', password: 'secret', categoryGroupIds: [], syncFromDate: '2026-01-15' });
     request.flush({ mailbox: { id: 'm1', name: 'Work' }, token: 'token', initialJobId: 'job1' });
     expect(TestBed.inject(MailboxSessionService).credentialsFor('m1')).toEqual({ token: 'token', password: 'secret' });
     expect(fixture.componentInstance.password).toBe('');
     expect(TestBed.inject(MailboxSessionService).jobId()).toBe('job1');
     expect(TestBed.inject(Router).navigateByUrl).toHaveBeenCalledWith('/dashboard');
+  });
+
+  it('defaults the sync-from date to one week ago and disallows future dates', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 26, 9, 0));
+    try {
+      const fixture = TestBed.createComponent(Mailboxes);
+      fixture.detectChanges();
+      http.expectOne('/api/mailboxes/public').flush([]);
+      fixture.componentInstance.openCreate();
+      fixture.detectChanges();
+      const input = fixture.nativeElement.querySelector('#connect-sync-from') as HTMLInputElement;
+      expect(fixture.componentInstance.syncFromDate).toBe('2026-12-19');
+      expect(input.type).toBe('date');
+      expect(input.max).toBe('2026-12-26');
+      expect(fixture.nativeElement.textContent)
+        .toContain('Initial sync and Resync all import emails received on or after this date.');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('displays an unlock error without retaining the password', () => {

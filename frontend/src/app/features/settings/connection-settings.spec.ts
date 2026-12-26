@@ -10,7 +10,7 @@ import { ConnectionSettings } from './connection-settings';
 describe('ConnectionSettings', () => {
   let http: HttpTestingController;
   let session: MailboxSessionService;
-  const mailbox = { id: 'm1', name: 'Work', host: 'imap.old', port: 993, username: 'user', categoryGroupIds: ['g1'] };
+  const mailbox = { id: 'm1', name: 'Work', host: 'imap.old', port: 993, username: 'user', categoryGroupIds: ['g1'], syncFromDate: '2026-01-05' };
 
   beforeEach(() => {
     TestBed.configureTestingModule({ providers: [
@@ -51,12 +51,38 @@ describe('ConnectionSettings', () => {
     expect(request.request.headers.get('Authorization')).toBe('Bearer token');
     expect(request.request.body).toEqual({
       name: 'Office', host: 'imap.new', port: 993, username: 'user', password: 'secret', categoryGroupIds: ['g1'],
+      syncFromDate: '2026-01-05',
     });
     request.flush(null, { status: 204, statusText: 'No Content' });
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('imap.new');
     expect(fixture.nativeElement.textContent).toContain('Connection saved.');
     expect(session.mailboxName()).toBe('Office');
+  });
+
+  it('edits the sync-from date, sends it on save and restores it on reset', async () => {
+    const fixture = await render();
+    const input = fixture.nativeElement.querySelector('#edit-sync-from') as HTMLInputElement;
+    expect(input.type).toBe('date');
+    expect(input.value).toBe('2026-01-05');
+    expect(input.max).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(fixture.nativeElement.textContent)
+      .toContain('Initial sync and Resync all import emails received on or after this date.');
+    input.value = '2025-11-01';
+    input.dispatchEvent(new Event('input'));
+    const reset = Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)
+      .find((item) => item.textContent?.trim() === 'Reset')!;
+    reset.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(fixture.componentInstance.editSyncFromDate).toBe('2026-01-05');
+    fixture.componentInstance.editSyncFromDate = '2025-11-01';
+    fixture.nativeElement.querySelector('#edit-mailbox-form').dispatchEvent(new Event('submit'));
+    http.expectOne('/api/antiforgery').flush({ requestToken: 'csrf' });
+    const request = http.expectOne('/api/mailboxes/m1');
+    expect(request.request.body.syncFromDate).toBe('2025-11-01');
+    request.flush(null, { status: 204, statusText: 'No Content' });
+    expect(fixture.componentInstance.mailbox()?.syncFromDate).toBe('2025-11-01');
   });
 
   it('displays validation failures without changing connection details', async () => {
