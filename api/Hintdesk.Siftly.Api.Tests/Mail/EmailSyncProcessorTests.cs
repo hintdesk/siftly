@@ -93,7 +93,7 @@ public class EmailSyncProcessorTests
         {
             services.AddSingleton<IImapMailboxClient>(new TestImapMailboxClient
             {
-                LatestResult = new ImapFetchResult(3,
+                SinceResult = new ImapFetchResult(3,
                     [new ImapEmail(1, "message-1", "sender@example.test", "Subject",
                         DateTimeOffset.UtcNow, "Private body")]),
             });
@@ -338,7 +338,7 @@ public class EmailSyncProcessorTests
         var receivedAt = new DateTimeOffset(2026, 1, 2, 14, 30, 0, TimeSpan.FromHours(1));
         var fakeImap = new TestImapMailboxClient
         {
-            LatestResult = new ImapFetchResult(
+            SinceResult = new ImapFetchResult(
                 3,
                 [new ImapEmail(8, "offset-message", "sender@example.test", "Mail", receivedAt, "Body")]),
         };
@@ -370,7 +370,7 @@ public class EmailSyncProcessorTests
     {
         var fakeImap = new TestImapMailboxClient
         {
-            LatestResult = new ImapFetchResult(
+            SinceResult = new ImapFetchResult(
                 3,
                 [new ImapEmail(8, "new-message", "sender@example.test", "New mail", DateTimeOffset.UtcNow, "Body")]),
         };
@@ -406,7 +406,7 @@ public class EmailSyncProcessorTests
     {
         var fakeImap = new TestImapMailboxClient
         {
-            LatestResult = new ImapFetchResult(
+            SinceResult = new ImapFetchResult(
                 3,
                 [new ImapEmail(8, "new-message", "sender@example.test", "New mail", DateTimeOffset.UtcNow, "Private body")]),
         };
@@ -469,6 +469,7 @@ public class EmailSyncProcessorTests
         using var scope = factory.Services.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var mailbox = await database.Mailboxes.SingleAsync(item => item.Id == mailboxId);
+        mailbox.SyncFromDate = new DateOnly(2026, 1, 1);
         await database.SaveChangesAsync();
         return mailbox.Id;
     }

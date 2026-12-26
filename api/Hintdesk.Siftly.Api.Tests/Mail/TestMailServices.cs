@@ -5,13 +5,13 @@ namespace Hintdesk.Siftly.Api.Tests.Mail;
 
 public sealed class TestImapMailboxClient : IImapMailboxClient
 {
-    public ImapFetchResult LatestResult { get; set; } = new(1, []);
     public ImapFetchResult NewResult { get; set; } = new(1, []);
-    public ImapFetchResult AllResult { get; set; } = new(1, []);
-    public int? FailAllAfterBatches { get; set; }
-    public List<int> AllBatchSizes { get; } = [];
+    public ImapFetchResult SinceResult { get; set; } = new(1, []);
+    public int? FailSinceAfterBatches { get; set; }
+    public List<int> SinceBatchSizes { get; } = [];
+    public Func<ImapBatch, Task>? BeforeSinceBatch { get; set; }
     public bool BlockFetch { get; set; }
-    public int? LastLatestLimit { get; private set; }
+    public DateOnly? LastSince { get; private set; }
     public MailboxCursor? LastCursor { get; private set; }
     public ImapConnectionSettings? TestedConnection { get; private set; }
     public ImapConnectionSettings? FetchedConnection { get; private set; }
@@ -28,24 +28,6 @@ public sealed class TestImapMailboxClient : IImapMailboxClient
         return Task.CompletedTask;
     }
 
-    public async Task<ImapFetchResult> FetchLatestAsync(
-        ImapConnectionSettings connection,
-        int limit,
-        CancellationToken cancellationToken)
-    {
-        FetchedConnection = connection;
-        LastLatestLimit = limit;
-        FetchStarted.TrySetResult();
-        if (BlockFetch)
-        {
-            await ReleaseFetch.Task.WaitAsync(cancellationToken);
-        }
-
-        return new ImapFetchResult(
-            LatestResult.UidValidity,
-            LatestResult.Messages.TakeLast(limit).ToArray());
-    }
-
     public Task<ImapFetchResult> FetchNewAsync(
         ImapConnectionSettings connection,
         MailboxCursor cursor,
@@ -56,23 +38,40 @@ public sealed class TestImapMailboxClient : IImapMailboxClient
         return Task.FromResult(NewResult);
     }
 
-    public async Task<long> FetchAllBatchesAsync(
+    public async Task<long> FetchSinceBatchesAsync(
         ImapConnectionSettings connection,
+        DateOnly since,
         int batchSize,
-        Func<long, IReadOnlyList<ImapEmail>, CancellationToken, Task> processBatch,
+        Func<ImapBatch, CancellationToken, Task> processBatch,
         CancellationToken cancellationToken)
     {
         FetchedConnection = connection;
-        foreach (var batch in AllResult.Messages.Chunk(batchSize))
+        LastSince = since;
+        FetchStarted.TrySetResult();
+        if (BlockFetch)
         {
-            if (AllBatchSizes.Count == FailAllAfterBatches)
+            await ReleaseFetch.Task.WaitAsync(cancellationToken);
+        }
+
+        var messages = SinceResult.Messages
+            .Where(message => DateOnly.FromDateTime(message.ReceivedAt.UtcDateTime) >= since)
+            .OrderBy(message => message.Uid)
+            .ToArray();
+        foreach (var batch in messages.Chunk(batchSize))
+        {
+            if (SinceBatchSizes.Count == FailSinceAfterBatches)
             {
                 throw new InvalidOperationException("IMAP fetch failed.");
             }
-            AllBatchSizes.Add(batch.Length);
-            await processBatch(AllResult.UidValidity, batch, cancellationToken);
+            SinceBatchSizes.Add(batch.Length);
+            var imapBatch = new ImapBatch(SinceResult.UidValidity, messages.Length, batch);
+            if (BeforeSinceBatch is not null)
+            {
+                await BeforeSinceBatch(imapBatch);
+            }
+            await processBatch(imapBatch, cancellationToken);
         }
-        return AllResult.UidValidity;
+        return SinceResult.UidValidity;
     }
 }
 

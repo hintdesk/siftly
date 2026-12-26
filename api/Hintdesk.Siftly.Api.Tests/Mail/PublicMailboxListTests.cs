@@ -290,14 +290,11 @@ public sealed class PublicMailboxListTests
                 ? Task.CompletedTask
                 : throw new MailboxConnectionException("Invalid credentials.", new InvalidOperationException());
 
-        public Task<ImapFetchResult> FetchLatestAsync(ImapConnectionSettings connection, int limit, CancellationToken cancellationToken) =>
-            throw new NotSupportedException();
-
         public Task<ImapFetchResult> FetchNewAsync(ImapConnectionSettings connection, MailboxCursor cursor, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
-        public Task<long> FetchAllBatchesAsync(ImapConnectionSettings connection, int batchSize,
-            Func<long, IReadOnlyList<ImapEmail>, CancellationToken, Task> processBatch, CancellationToken cancellationToken) =>
+        public Task<long> FetchSinceBatchesAsync(ImapConnectionSettings connection, DateOnly since, int batchSize,
+            Func<ImapBatch, CancellationToken, Task> processBatch, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
     }
 }

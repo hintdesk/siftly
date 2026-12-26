@@ -18,7 +18,7 @@ public class MailboxControllerTests
         var fakeImap = new TestImapMailboxClient
         {
             BlockFetch = true,
-            LatestResult = new ImapFetchResult(5, []),
+            SinceResult = new ImapFetchResult(5, []),
         };
         using var factory = new TestWebApplicationFactory(
             runBackgroundJobs: true,

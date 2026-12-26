@@ -22,11 +22,11 @@ public sealed class ClassificationDebugLoggingTests
         const string body = "private-email-body";
         const string password = "private-mailbox-password";
         var syncLogger = new CaptureLogger<EmailSyncProcessor>(debugEnabled);
-        var resyncLogger = new CaptureLogger<ResyncProcessor>(debugEnabled);
+        var message = new ImapEmail(1, "message-id", sender, "private-subject", DateTimeOffset.UtcNow, body);
         var imap = new TestImapMailboxClient
         {
-            NewResult = new ImapFetchResult(1,
-                [new ImapEmail(1, "message-id", sender, "private-subject", DateTimeOffset.UtcNow, body)]),
+            NewResult = new ImapFetchResult(1, [message]),
+            SinceResult = new ImapFetchResult(1, [message]),
         };
         var classifier = new TestEmailClassifier((_, categories, _) =>
             Task.FromResult<IReadOnlyList<CategoryProbability>>(categories.Select(category =>
@@ -41,7 +41,6 @@ public sealed class ClassificationDebugLoggingTests
             services.AddSingleton<IImapMailboxClient>(imap);
             services.AddSingleton<IEmailClassifier>(classifier);
             services.AddSingleton<ILogger<EmailSyncProcessor>>(syncLogger);
-            services.AddSingleton<ILogger<ResyncProcessor>>(resyncLogger);
         });
         await factory.InitializeDatabaseAsync();
         var mailbox = await factory.CreateMailboxAsync("Inbox");
@@ -70,21 +69,13 @@ public sealed class ClassificationDebugLoggingTests
         database.SyncJobs.Add(job);
         await database.SaveChangesAsync();
 
-        if (jobType == SyncJobType.Sync)
-        {
-            await scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>()
-                .ProcessAsync(job, password, (_, _, _) => Task.CompletedTask, CancellationToken.None);
-        }
-        else
-        {
-            await scope.ServiceProvider.GetRequiredService<ResyncProcessor>()
-                .ProcessAsync(job, password, (_, _, _) => Task.CompletedTask, CancellationToken.None);
-        }
+        await scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>()
+            .ProcessAsync(job, password, (_, _, _) => Task.CompletedTask, CancellationToken.None);
 
         var emailId = await database.EmailMessages.Select(email => email.Id).SingleAsync();
         var labels = await database.EmailLabels.AsNoTracking().ToListAsync();
         Assert.Equal(categories.Single(category => category.Name == "Match").Id, Assert.Single(labels).CategoryId);
-        var entries = jobType == SyncJobType.Sync ? syncLogger.Entries : resyncLogger.Entries;
+        var entries = syncLogger.Entries;
         if (!debugEnabled)
         {
             Assert.Empty(entries);

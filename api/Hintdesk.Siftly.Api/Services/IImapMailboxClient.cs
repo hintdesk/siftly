@@ -14,23 +14,21 @@ public sealed record ImapEmail(
 
 public sealed record ImapFetchResult(long UidValidity, IReadOnlyList<ImapEmail> Messages);
 
+public sealed record ImapBatch(long UidValidity, int TotalCount, IReadOnlyList<ImapEmail> Messages);
+
 public interface IImapMailboxClient
 {
     Task TestConnectionAsync(ImapConnectionSettings connection, CancellationToken cancellationToken);
-
-    Task<ImapFetchResult> FetchLatestAsync(
-        ImapConnectionSettings connection,
-        int limit,
-        CancellationToken cancellationToken);
 
     Task<ImapFetchResult> FetchNewAsync(
         ImapConnectionSettings connection,
         MailboxCursor cursor,
         CancellationToken cancellationToken);
 
-    Task<long> FetchAllBatchesAsync(
+    Task<long> FetchSinceBatchesAsync(
         ImapConnectionSettings connection,
+        DateOnly since,
         int batchSize,
-        Func<long, IReadOnlyList<ImapEmail>, CancellationToken, Task> processBatch,
+        Func<ImapBatch, CancellationToken, Task> processBatch,
         CancellationToken cancellationToken);
 }

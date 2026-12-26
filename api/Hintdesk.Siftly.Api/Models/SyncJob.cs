@@ -29,7 +29,6 @@ public sealed class SyncJob
     public DateTimeOffset? CompletedAt { get; set; }
     public DateTimeOffset? LeaseExpiresAt { get; set; }
     public string? ErrorSummary { get; set; }
-    public string? CategorySnapshotJson { get; set; }
 
     public Mailbox Mailbox { get; set; } = null!;
 }

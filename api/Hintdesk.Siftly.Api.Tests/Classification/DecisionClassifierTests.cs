@@ -237,7 +237,7 @@ public sealed class DecisionClassifierTests
                             : 0.50001))));
         var fakeImap = new TestImapMailboxClient
         {
-            LatestResult = new ImapFetchResult(
+            SinceResult = new ImapFetchResult(
                 7,
                 [new ImapEmail(
                     1,

@@ -13,19 +13,17 @@ namespace Hintdesk.Siftly.Api.Tests.Classification;
 public sealed class GroupClassificationTests
 {
     [Theory]
-    [InlineData(SyncJobType.InitialImport, false)]
-    [InlineData(SyncJobType.Sync, false)]
-    [InlineData(SyncJobType.ResyncAll, false)]
-    [InlineData(SyncJobType.ResyncAll, true)]
-    public async Task HighestScoringCategoryIsSelectedInEachGroup(SyncJobType type, bool legacySnapshot)
+    [InlineData(SyncJobType.InitialImport)]
+    [InlineData(SyncJobType.Sync)]
+    [InlineData(SyncJobType.ResyncAll)]
+    public async Task HighestScoringCategoryIsSelectedInEachGroup(SyncJobType type)
     {
         var syncLogger = new CaptureLogger<EmailSyncProcessor>();
-        var resyncLogger = new CaptureLogger<ResyncProcessor>();
         var message = new ImapEmail(1, "message-id", "sender@example.test", "subject",
             DateTimeOffset.UtcNow, "body");
         var imap = new TestImapMailboxClient
         {
-            LatestResult = new ImapFetchResult(1, [message]),
+            SinceResult = new ImapFetchResult(1, [message]),
             NewResult = new ImapFetchResult(1, [message]),
         };
         var classifier = new TestEmailClassifier((_, categories, _) =>
@@ -43,7 +41,6 @@ public sealed class GroupClassificationTests
             services.AddSingleton<IImapMailboxClient>(imap);
             services.AddSingleton<IEmailClassifier>(classifier);
             services.AddSingleton<ILogger<EmailSyncProcessor>>(syncLogger);
-            services.AddSingleton<ILogger<ResyncProcessor>>(resyncLogger);
         });
         await factory.InitializeDatabaseAsync();
         var mailbox = await factory.CreateMailboxAsync("Inbox");
@@ -68,13 +65,6 @@ public sealed class GroupClassificationTests
             CategoryGroup = group,
         }));
         var job = new SyncJob { MailboxId = mailbox.Id, Type = type, Status = SyncJobStatus.Running };
-        if (legacySnapshot)
-        {
-            job.CategorySnapshotJson = JsonSerializer.Serialize(categories.Select(category => new
-            {
-                category.Id, category.Name, category.Description,
-            }));
-        }
         database.SyncJobs.Add(job);
         if (type == SyncJobType.ResyncAll)
         {
@@ -94,21 +84,13 @@ public sealed class GroupClassificationTests
         await database.SaveChangesAsync();
         database.ChangeTracker.Clear();
 
-        if (type == SyncJobType.ResyncAll)
-        {
-            await scope.ServiceProvider.GetRequiredService<ResyncProcessor>()
-                .ProcessAsync(job, "password", (_, _, _) => Task.CompletedTask, CancellationToken.None);
-        }
-        else
-        {
-            await scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>()
-                .ProcessAsync(job, "password", (_, _, _) => Task.CompletedTask, CancellationToken.None);
-        }
+        await scope.ServiceProvider.GetRequiredService<EmailSyncProcessor>()
+            .ProcessAsync(job, "password", (_, _, _) => Task.CompletedTask, CancellationToken.None);
 
         var expectedIds = new[] { categories[0].Id, categories[2].Id, categories[4].Id };
         var labels = await database.EmailLabels.AsNoTracking().ToListAsync();
         Assert.Equal(expectedIds.Order(), labels.Select(label => label.CategoryId).Order());
-        var entries = type == SyncJobType.ResyncAll ? resyncLogger.Entries : syncLogger.Entries;
+        var entries = syncLogger.Entries;
         Assert.Equal(categories.Length, entries.Count);
         foreach (var category in categories)
         {

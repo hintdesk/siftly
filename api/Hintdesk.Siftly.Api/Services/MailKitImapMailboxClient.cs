@@ -17,40 +17,6 @@ public sealed class MailKitImapMailboxClient : IImapMailboxClient
         await DisconnectAsync(client, cancellationToken);
     }
 
-    public async Task<ImapFetchResult> FetchLatestAsync(
-        ImapConnectionSettings connection,
-        int limit,
-        CancellationToken cancellationToken)
-    {
-        if (limit < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(limit));
-        }
-
-        using var client = await ConnectAsync(connection, cancellationToken);
-        try
-        {
-            var inbox = client.Inbox;
-            if (limit == 0 || inbox.Count == 0)
-            {
-                return new ImapFetchResult(inbox.UidValidity, []);
-            }
-
-            var startIndex = Math.Max(0, inbox.Count - limit);
-            var summaries = await inbox.FetchAsync(
-                startIndex,
-                inbox.Count - 1,
-                MessageSummaryItems.UniqueId,
-                cancellationToken);
-            var messages = await DownloadMessagesAsync(inbox, summaries, cancellationToken);
-            return new ImapFetchResult(inbox.UidValidity, messages);
-        }
-        finally
-        {
-            await DisconnectAsync(client, cancellationToken);
-        }
-    }
-
     public async Task<ImapFetchResult> FetchNewAsync(
         ImapConnectionSettings connection,
         MailboxCursor cursor,
@@ -95,10 +61,11 @@ public sealed class MailKitImapMailboxClient : IImapMailboxClient
         }
     }
 
-    public async Task<long> FetchAllBatchesAsync(
+    public async Task<long> FetchSinceBatchesAsync(
         ImapConnectionSettings connection,
+        DateOnly since,
         int batchSize,
-        Func<long, IReadOnlyList<ImapEmail>, CancellationToken, Task> processBatch,
+        Func<ImapBatch, CancellationToken, Task> processBatch,
         CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);
@@ -108,14 +75,19 @@ public sealed class MailKitImapMailboxClient : IImapMailboxClient
         {
             var inbox = client.Inbox;
             var uidValidity = inbox.UidValidity;
-            var uids = await inbox.SearchAsync(SearchQuery.All, cancellationToken);
-            foreach (var batch in uids.OrderBy(uid => uid.Id).Chunk(batchSize))
+            var uids = inbox.Count == 0
+                ? []
+                : await inbox.SearchAsync(
+                    SearchQuery.DeliveredAfter(since.ToDateTime(TimeOnly.MinValue)), cancellationToken);
+            var ordered = uids.OrderBy(uid => uid.Id).ToArray();
+            foreach (var batch in ordered.Chunk(batchSize))
             {
                 var messages = await DownloadBatchAsync((IImapFolder)inbox, batch, cancellationToken);
-                await processBatch(uidValidity, messages, cancellationToken);
+                await processBatch(new ImapBatch(uidValidity, ordered.Length, messages), cancellationToken);
             }
-            var currentUids = await inbox.SearchAsync(SearchQuery.All, cancellationToken);
-            if (inbox.UidValidity != uidValidity || !uids.ToHashSet().SetEquals(currentUids))
+            // New mail arriving during the download is fine (the next Sync picks it up);
+            // only a UIDVALIDITY change invalidates the UIDs we stored.
+            if (inbox.UidValidity != uidValidity)
             {
                 throw new InvalidOperationException("The mailbox changed during download.");
             }

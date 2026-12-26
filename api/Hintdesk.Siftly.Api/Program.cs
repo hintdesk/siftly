@@ -71,7 +71,6 @@ builder.Services.AddHttpClient<IDecisionApiClient, DecisionApiClient>(client =>
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<IEmailClassifier, DecisionClassifier>();
 builder.Services.AddScoped<EmailSyncProcessor>();
-builder.Services.AddScoped<ResyncProcessor>();
 builder.Services.AddScoped<ISyncJobHandler, InitialImportJobHandler>();
 builder.Services.AddScoped<ISyncJobHandler, SyncJobHandler>();
 builder.Services.AddScoped<ISyncJobHandler, ResyncAllJobHandler>();

@@ -13,7 +13,7 @@ public sealed class EmailSyncProcessor(
     IEmailClassifier classifier,
     ILogger<EmailSyncProcessor> logger)
 {
-    private const int ClassificationBatchSize = 100;
+    private const int BatchSize = 100;
 
     public async Task<EmailSyncResult> ProcessAsync(
         SyncJob job,
@@ -29,181 +29,215 @@ public sealed class EmailSyncProcessor(
             .SingleOrDefaultAsync(cancellationToken)
             ?? throw new InvalidOperationException("The job mailbox no longer exists.");
 
-        var settings = new ImapConnectionSettings(
-            mailbox.Host,
-            mailbox.Port,
-            mailbox.Username,
-            password);
-        var fetchResult = job.Type == SyncJobType.InitialImport
-            ? await imapClient.FetchLatestAsync(settings, 10, cancellationToken)
-            : await imapClient.FetchNewAsync(
-                settings,
-                new MailboxCursor(mailbox.LastUidValidity, mailbox.LastSyncedUid),
-                cancellationToken);
+        var settings = new ImapConnectionSettings(mailbox.Host, mailbox.Port, mailbox.Username, password);
         using var cipher = new EmailBodyCipher(mailbox.Id, password);
-        if (mailbox.BodyKeyVerifier is not null && !cipher.MatchesVerifier(mailbox.BodyKeyVerifier))
+        if (job.Type == SyncJobType.ResyncAll)
+        {
+            // Verify the credentials before wiping anything.
+            await imapClient.TestConnectionAsync(settings, cancellationToken);
+            await ClearMailboxAsync(mailbox, cancellationToken);
+        }
+        else if (mailbox.BodyKeyVerifier is not null && !cipher.MatchesVerifier(mailbox.BodyKeyVerifier))
         {
             throw new MailboxBodyPasswordException();
         }
         await PrepareStoredBodiesAsync(mailbox, cipher, cancellationToken);
-        var categories = mailbox.GroupAssignments
-            .Where(assignment => assignment.CategoryGroup.MailboxId == mailbox.Id)
-            .SelectMany(assignment => assignment.CategoryGroup.Categories)
-            .DistinctBy(category => category.Id)
-            .ToArray();
 
-        if (mailbox.LastUidValidity != fetchResult.UidValidity)
+        var run = new ImportRun(
+            mailbox,
+            cipher,
+            job,
+            mailbox.GroupAssignments
+                .Where(assignment => assignment.CategoryGroup.MailboxId == mailbox.Id)
+                .SelectMany(assignment => assignment.CategoryGroup.Categories)
+                .DistinctBy(category => category.Id)
+                .ToArray(),
+            reportProgress);
+
+        if (job.Type == SyncJobType.Sync)
         {
-            mailbox.LastUidValidity = fetchResult.UidValidity;
+            var fetchResult = await imapClient.FetchNewAsync(
+                settings,
+                new MailboxCursor(mailbox.LastUidValidity, mailbox.LastSyncedUid),
+                cancellationToken);
+            var messages = fetchResult.Messages.OrderBy(message => message.Uid).ToArray();
+            await reportProgress(0, messages.Length, cancellationToken);
+            foreach (var batch in messages.Chunk(BatchSize))
+            {
+                await ImportBatchAsync(
+                    run, new ImapBatch(fetchResult.UidValidity, messages.Length, batch), cancellationToken);
+            }
+        }
+        else
+        {
+            await reportProgress(0, null, cancellationToken);
+            await imapClient.FetchSinceBatchesAsync(
+                settings,
+                mailbox.SyncFromDate,
+                BatchSize,
+                (batch, token) => ImportBatchAsync(run, batch, token),
+                cancellationToken);
+            if (run.CompletedCount == 0)
+            {
+                await reportProgress(0, 0, cancellationToken);
+            }
+        }
+
+        return new EmailSyncResult(run.ImportedCount, run.ClassificationFailures, run.FoundrySettingsMissing);
+    }
+
+    private async Task ClearMailboxAsync(Mailbox mailbox, CancellationToken cancellationToken)
+    {
+        await database.EmailLabels
+            .Where(label => label.EmailMessage.MailboxId == mailbox.Id)
+            .ExecuteDeleteAsync(cancellationToken);
+        await database.EmailMessages
+            .Where(email => email.MailboxId == mailbox.Id)
+            .ExecuteDeleteAsync(cancellationToken);
+        mailbox.LastUidValidity = null;
+        mailbox.LastSyncedUid = null;
+        mailbox.BodyKeyVerifier = null;
+        await database.SaveChangesAsync(cancellationToken);
+    }
+
+    private async Task ImportBatchAsync(ImportRun run, ImapBatch imapBatch, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var mailbox = run.Mailbox;
+        var uidValidity = imapBatch.UidValidity;
+        if (mailbox.LastUidValidity != uidValidity)
+        {
+            mailbox.LastUidValidity = uidValidity;
             mailbox.LastSyncedUid = null;
-            await database.SaveChangesAsync(cancellationToken);
         }
 
-        var importedCount = 0;
-        var classificationFailures = 0;
-        var foundrySettingsMissing = false;
-        var messages = fetchResult.Messages.OrderBy(message => message.Uid).ToArray();
+        var messageBatch = imapBatch.Messages;
+        var uids = messageBatch.Select(message => message.Uid).ToArray();
+        var messageIds = messageBatch.Select(message => message.MessageId)
+            .Where(id => !string.IsNullOrWhiteSpace(id)).ToArray();
+        var existingEmails = await database.EmailMessages.Where(
+            message =>
+                message.MailboxId == mailbox.Id &&
+                ((message.UidValidity == uidValidity && uids.Contains(message.ImapUid)) ||
+                 (message.MessageId != null && messageIds.Contains(message.MessageId))))
+            .ToListAsync(cancellationToken);
         var emailsToClassify = new List<EmailMessage>();
-        var classificationIds = new HashSet<Guid>();
-        var completedCount = 0;
-        await reportProgress(0, messages.Length, cancellationToken);
-
-        foreach (var messageBatch in messages.Chunk(ClassificationBatchSize))
+        foreach (var imapEmail in messageBatch)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var uids = messageBatch.Select(message => message.Uid).ToArray();
-            var messageIds = messageBatch.Select(message => message.MessageId)
-                .Where(id => !string.IsNullOrWhiteSpace(id)).ToArray();
-            var existingEmails = await database.EmailMessages.Where(
-                message =>
-                    message.MailboxId == mailbox.Id &&
-                    ((message.UidValidity == fetchResult.UidValidity &&
-                      uids.Contains(message.ImapUid)) ||
-                     (message.MessageId != null && messageIds.Contains(message.MessageId))))
-                .ToListAsync(cancellationToken);
-            foreach (var imapEmail in messageBatch)
+            var existingEmail = existingEmails.FirstOrDefault(message =>
+                (message.UidValidity == uidValidity && message.ImapUid == imapEmail.Uid) ||
+                (!string.IsNullOrWhiteSpace(imapEmail.MessageId) && message.MessageId == imapEmail.MessageId));
+            if (existingEmail is null)
             {
-                var queuedForClassification = false;
-                var existingEmail = existingEmails.FirstOrDefault(message =>
-                    (message.UidValidity == fetchResult.UidValidity && message.ImapUid == imapEmail.Uid) ||
-                    (!string.IsNullOrWhiteSpace(imapEmail.MessageId) && message.MessageId == imapEmail.MessageId));
-                if (existingEmail is null)
+                var email = new EmailMessage
                 {
-                    var email = new EmailMessage
-                    {
-                        MailboxId = mailbox.Id,
-                        UidValidity = fetchResult.UidValidity,
-                        ImapUid = imapEmail.Uid,
-                        MessageId = imapEmail.MessageId,
-                        Sender = imapEmail.Sender,
-                        Subject = imapEmail.Subject,
-                        ReceivedAt = imapEmail.ReceivedAt.ToUniversalTime(),
-                        ClassificationStatus = EmailClassificationStatus.Unclassified,
-                    };
-                    email.TextBody = cipher.Encrypt(email.Id, imapEmail.TextBody);
-                    database.EmailMessages.Add(email);
-                    existingEmails.Add(email);
-                    importedCount++;
-                    if (categories.Length > 0)
-                    {
-                        emailsToClassify.Add(email);
-                        classificationIds.Add(email.Id);
-                        queuedForClassification = true;
-                    }
-                }
-                else if (categories.Length > 0 &&
-                         existingEmail.ClassificationStatus != EmailClassificationStatus.Classified &&
-                         classificationIds.Add(existingEmail.Id))
+                    MailboxId = mailbox.Id,
+                    UidValidity = uidValidity,
+                    ImapUid = imapEmail.Uid,
+                    MessageId = imapEmail.MessageId,
+                    Sender = imapEmail.Sender,
+                    Subject = imapEmail.Subject,
+                    ReceivedAt = imapEmail.ReceivedAt.ToUniversalTime(),
+                    ClassificationStatus = EmailClassificationStatus.Unclassified,
+                };
+                email.TextBody = run.Cipher.Encrypt(email.Id, imapEmail.TextBody);
+                database.EmailMessages.Add(email);
+                existingEmails.Add(email);
+                run.ImportedCount++;
+                if (run.Categories.Length > 0)
                 {
-                    emailsToClassify.Add(existingEmail);
-                    queuedForClassification = true;
-                }
-
-                mailbox.LastSyncedUid = mailbox.LastSyncedUid is null
-                    ? imapEmail.Uid
-                    : Math.Max(mailbox.LastSyncedUid.Value, imapEmail.Uid);
-                if (!queuedForClassification)
-                {
-                    completedCount++;
+                    emailsToClassify.Add(email);
+                    run.ClassificationIds.Add(email.Id);
                 }
             }
+            else if (run.Categories.Length > 0 &&
+                     existingEmail.ClassificationStatus != EmailClassificationStatus.Classified &&
+                     run.ClassificationIds.Add(existingEmail.Id))
+            {
+                emailsToClassify.Add(existingEmail);
+            }
+
+            mailbox.LastSyncedUid = mailbox.LastSyncedUid is null
+                ? imapEmail.Uid
+                : Math.Max(mailbox.LastSyncedUid.Value, imapEmail.Uid);
+        }
+        await database.SaveChangesAsync(cancellationToken);
+
+        if (emailsToClassify.Count > 0)
+        {
+            await ClassifyAsync(run, emailsToClassify, cancellationToken);
             await database.SaveChangesAsync(cancellationToken);
-            if (completedCount > 0)
-            {
-                await reportProgress(completedCount, messages.Length, cancellationToken);
-            }
         }
 
-        if (categories.Length > 0)
+        foreach (var entry in database.ChangeTracker.Entries()
+            .Where(entry => entry.Entity is EmailMessage or EmailLabel).ToArray())
         {
-            foreach (var batch in emailsToClassify.Chunk(ClassificationBatchSize))
-            {
-                try
-                {
-                    var batchResults = await classifier.ClassifyBatchAsync(
-                        batch.Select(cipher.ForClassification).ToArray(),
-                        categories,
-                        cancellationToken);
-                    var batchLabels = new List<EmailLabel>();
-                    foreach (var email in batch)
-                    {
-                        if (!batchResults.TryGetValue(email.Id, out var probabilities))
-                        {
-                            throw new InvalidOperationException(
-                                $"The classifier omitted email '{email.Id}' from the batch response.");
-                        }
-
-                        var selected = ClassificationSelector.Select(categories, probabilities);
-                        batchLabels.AddRange(selected.Select(probability => new EmailLabel
-                        {
-                            EmailMessageId = email.Id,
-                            CategoryId = probability.CategoryId,
-                            Probability = (decimal)probability.Probability,
-                            ModelName = probability.ModelName,
-                            ClassifiedAt = DateTimeOffset.UtcNow,
-                        }));
-                        ClassificationDecisionLog.Write(logger, job, email, categories, probabilities, selected);
-                        email.ClassificationStatus = EmailClassificationStatus.Classified;
-                        email.ClassificationError = null;
-                    }
-                    database.EmailLabels.AddRange(batchLabels);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (FoundryConfigurationMissingException)
-                {
-                    foreach (var email in batch)
-                    {
-                        email.ClassificationStatus = EmailClassificationStatus.Failed;
-                        email.ClassificationError = FoundryConfigurationMissingException.Description;
-                    }
-                    classificationFailures += batch.Length;
-                    foundrySettingsMissing = true;
-                }
-                catch (Exception exception)
-                {
-                    foreach (var email in batch)
-                    {
-                        email.ClassificationStatus = EmailClassificationStatus.Failed;
-                        email.ClassificationError = "Classification failed.";
-                    }
-                    classificationFailures += batch.Length;
-                    logger.LogError(
-                        "Classification failed for batch of {EmailCount} emails in mailbox {MailboxId} ({ExceptionType}).",
-                        batch.Length,
-                        mailbox.Id,
-                        exception.GetType().Name);
-                }
-
-                await database.SaveChangesAsync(cancellationToken);
-                completedCount += batch.Length;
-                await reportProgress(completedCount, messages.Length, cancellationToken);
-            }
+            entry.State = EntityState.Detached;
         }
+        run.CompletedCount += messageBatch.Count;
+        await run.ReportProgress(run.CompletedCount, imapBatch.TotalCount, cancellationToken);
+    }
 
-        return new EmailSyncResult(importedCount, classificationFailures, foundrySettingsMissing);
+    private async Task ClassifyAsync(ImportRun run, IReadOnlyList<EmailMessage> batch, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var batchResults = await classifier.ClassifyBatchAsync(
+                batch.Select(run.Cipher.ForClassification).ToArray(),
+                run.Categories,
+                cancellationToken);
+            var batchLabels = new List<EmailLabel>();
+            foreach (var email in batch)
+            {
+                if (!batchResults.TryGetValue(email.Id, out var probabilities))
+                {
+                    throw new InvalidOperationException(
+                        $"The classifier omitted email '{email.Id}' from the batch response.");
+                }
+
+                var selected = ClassificationSelector.Select(run.Categories, probabilities);
+                batchLabels.AddRange(selected.Select(probability => new EmailLabel
+                {
+                    EmailMessageId = email.Id,
+                    CategoryId = probability.CategoryId,
+                    Probability = (decimal)probability.Probability,
+                    ModelName = probability.ModelName,
+                    ClassifiedAt = DateTimeOffset.UtcNow,
+                }));
+                ClassificationDecisionLog.Write(logger, run.Job, email, run.Categories, probabilities, selected);
+                email.ClassificationStatus = EmailClassificationStatus.Classified;
+                email.ClassificationError = null;
+            }
+            database.EmailLabels.AddRange(batchLabels);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (FoundryConfigurationMissingException)
+        {
+            foreach (var email in batch)
+            {
+                email.ClassificationStatus = EmailClassificationStatus.Failed;
+                email.ClassificationError = FoundryConfigurationMissingException.Description;
+            }
+            run.ClassificationFailures += batch.Count;
+            run.FoundrySettingsMissing = true;
+        }
+        catch (Exception exception)
+        {
+            foreach (var email in batch)
+            {
+                email.ClassificationStatus = EmailClassificationStatus.Failed;
+                email.ClassificationError = "Classification failed.";
+            }
+            run.ClassificationFailures += batch.Count;
+            logger.LogError(
+                "Classification failed for batch of {EmailCount} emails in mailbox {MailboxId} ({ExceptionType}).",
+                batch.Count,
+                run.Mailbox.Id,
+                exception.GetType().Name);
+        }
     }
 
     private async Task PrepareStoredBodiesAsync(
@@ -218,13 +252,13 @@ public sealed class EmailSyncProcessor(
                 .Where(email => email.MailboxId == mailbox.Id)
                 .OrderBy(email => email.Id)
                 .Skip(offset)
-                .Take(ClassificationBatchSize)
+                .Take(BatchSize)
                 .ToArrayAsync(cancellationToken);
             foreach (var email in encrypted)
             {
                 cipher.Decrypt(email.Id, email.TextBody);
             }
-            if (encrypted.Length < ClassificationBatchSize)
+            if (encrypted.Length < BatchSize)
             {
                 break;
             }
@@ -236,6 +270,24 @@ public sealed class EmailSyncProcessor(
             mailbox.BodyKeyVerifier = cipher.CreateVerifier();
             await database.SaveChangesAsync(cancellationToken);
         }
+    }
 
+    private sealed class ImportRun(
+        Mailbox mailbox,
+        EmailBodyCipher cipher,
+        SyncJob job,
+        Category[] categories,
+        Func<int, int?, CancellationToken, Task> reportProgress)
+    {
+        public Mailbox Mailbox { get; } = mailbox;
+        public EmailBodyCipher Cipher { get; } = cipher;
+        public SyncJob Job { get; } = job;
+        public Category[] Categories { get; } = categories;
+        public Func<int, int?, CancellationToken, Task> ReportProgress { get; } = reportProgress;
+        public HashSet<Guid> ClassificationIds { get; } = [];
+        public int ImportedCount { get; set; }
+        public int CompletedCount { get; set; }
+        public int ClassificationFailures { get; set; }
+        public bool FoundrySettingsMissing { get; set; }
     }
 }

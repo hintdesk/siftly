@@ -54,18 +54,11 @@ public static class DatabaseInitializer
                     """ALTER TABLE "EmailMessages" DROP COLUMN IF EXISTS "IsBodyEncrypted" """,
                     cancellationToken);
                 await database.Database.ExecuteSqlRawAsync(
-                    """
-                    CREATE TABLE IF NOT EXISTS "ResyncStagedBodies" (
-                        "SyncJobId" uuid NOT NULL,
-                        "EmailMessageId" uuid NOT NULL,
-                        "EncryptedBody" text NOT NULL,
-                        CONSTRAINT "PK_ResyncStagedBodies" PRIMARY KEY ("SyncJobId", "EmailMessageId"),
-                        CONSTRAINT "FK_ResyncStagedBodies_EmailMessages_EmailMessageId"
-                            FOREIGN KEY ("EmailMessageId") REFERENCES "EmailMessages" ("Id") ON DELETE CASCADE
-                    )
-                    """, cancellationToken);
+                    """DROP TABLE IF EXISTS "ResyncStagedLabels" """, cancellationToken);
                 await database.Database.ExecuteSqlRawAsync(
-                    """CREATE INDEX IF NOT EXISTS "IX_ResyncStagedBodies_EmailMessageId" ON "ResyncStagedBodies" ("EmailMessageId")""",
+                    """DROP TABLE IF EXISTS "ResyncStagedBodies" """, cancellationToken);
+                await database.Database.ExecuteSqlRawAsync(
+                    """ALTER TABLE "SyncJobs" DROP COLUMN IF EXISTS "CategorySnapshotJson" """,
                     cancellationToken);
             }
             finally
