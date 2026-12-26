@@ -77,6 +77,10 @@ public sealed class MailboxesController(
         {
             return BadRequest(new { error = "Create category groups after setting up the mailbox." });
         }
+        if (IsInFuture(request.SyncFromDate))
+        {
+            return BadRequest(new { error = FutureSyncFromDateError });
+        }
         if (await database.Mailboxes.AnyAsync(item => item.Name.ToUpper() == name.ToUpper(), cancellationToken))
         {
             return Conflict(new { error = "A mailbox with this name already exists." });
@@ -95,6 +99,10 @@ public sealed class MailboxesController(
         await using var transaction = await database.Database.BeginTransactionAsync(
             System.Data.IsolationLevel.Serializable, cancellationToken);
         var mailbox = new Mailbox { Name = name, Host = host, Port = request.Port, Username = username };
+        if (request.SyncFromDate is { } syncFromDate)
+        {
+            mailbox.SyncFromDate = syncFromDate;
+        }
         database.Mailboxes.Add(mailbox);
         await database.SaveChangesAsync(cancellationToken);
         Guid jobId = Guid.Empty;
@@ -153,6 +161,10 @@ public sealed class MailboxesController(
         {
             return BadRequest(new { error = "Enter valid mailbox details and unique category groups." });
         }
+        if (IsInFuture(request.SyncFromDate))
+        {
+            return BadRequest(new { error = FutureSyncFromDateError });
+        }
         if (await database.Mailboxes.AnyAsync(
             item => item.Id != mailboxId && item.Name.ToUpper() == name.ToUpper(), cancellationToken))
         {
@@ -177,6 +189,7 @@ public sealed class MailboxesController(
         mailbox.Host = host;
         mailbox.Port = request.Port;
         mailbox.Username = username;
+        mailbox.SyncFromDate = request.SyncFromDate ?? mailbox.SyncFromDate;
         database.MailboxGroupAssignments.RemoveRange(mailbox.GroupAssignments);
         mailbox.GroupAssignments = groupIds.Select(groupId => new MailboxGroupAssignment
         {
@@ -245,7 +258,13 @@ public sealed class MailboxesController(
         }
     }
 
+    private const string FutureSyncFromDateError = "Sync from date cannot be in the future.";
+
+    private static bool IsInFuture(DateOnly? date) =>
+        date > DateOnly.FromDateTime(DateTime.UtcNow);
+
     private static MailboxResponse ToResponse(Mailbox mailbox) =>
         new(mailbox.Id, mailbox.Name, mailbox.Host, mailbox.Port, mailbox.Username,
-            mailbox.GroupAssignments.Select(assignment => assignment.CategoryGroupId).ToArray());
+            mailbox.GroupAssignments.Select(assignment => assignment.CategoryGroupId).ToArray(),
+            mailbox.SyncFromDate);
 }

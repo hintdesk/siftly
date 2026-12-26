@@ -80,4 +80,120 @@ public class MailboxControllerTests
             await Task.Delay(50, timeout.Token);
         }
     }
+
+    [Fact]
+    public async Task CreateMailboxDefaultsSyncFromDateToOneWeekAgo()
+    {
+        using var factory = CreateFactory();
+        await factory.InitializeDatabaseAsync();
+        using var client = factory.CreateHttpsClient();
+
+        var response = await SendAsync(factory, client, HttpMethod.Post, "/api/mailboxes", MailboxBody("Work", null));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal(
+            DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-7).ToString("yyyy-MM-dd"),
+            document.RootElement.GetProperty("mailbox").GetProperty("syncFromDate").GetString());
+    }
+
+    [Fact]
+    public async Task CreateMailboxStoresSyncFromDate()
+    {
+        using var factory = CreateFactory();
+        await factory.InitializeDatabaseAsync();
+        using var client = factory.CreateHttpsClient();
+
+        var response = await SendAsync(factory, client, HttpMethod.Post, "/api/mailboxes", MailboxBody("Work", "2026-01-15"));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        using var scope = factory.Services.CreateScope();
+        var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        Assert.Equal(new DateOnly(2026, 1, 15), (await database.Mailboxes.SingleAsync()).SyncFromDate);
+    }
+
+    [Fact]
+    public async Task UpdateMailboxChangesSyncFromDate()
+    {
+        using var factory = CreateFactory();
+        await factory.InitializeDatabaseAsync();
+        var mailbox = await factory.CreateMailboxAsync("Work");
+        using var client = factory.CreateHttpsClient();
+        factory.Authorize(client, mailbox.Id);
+
+        var response = await SendAsync(factory, client, HttpMethod.Put, $"/api/mailboxes/{mailbox.Id}", MailboxBody("Work", "2025-03-01"));
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var getResponse = await client.GetFromJsonAsync<JsonElement>($"/api/mailboxes/{mailbox.Id}");
+        Assert.Equal("2025-03-01", getResponse.GetProperty("syncFromDate").GetString());
+    }
+
+    [Fact]
+    public async Task UpdateWithoutSyncFromDateKeepsExisting()
+    {
+        using var factory = CreateFactory();
+        await factory.InitializeDatabaseAsync();
+        var mailbox = await factory.CreateMailboxAsync("Work");
+        using (var scope = factory.Services.CreateScope())
+        {
+            var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var stored = await database.Mailboxes.SingleAsync();
+            stored.SyncFromDate = new DateOnly(2024, 5, 6);
+            await database.SaveChangesAsync();
+        }
+        using var client = factory.CreateHttpsClient();
+        factory.Authorize(client, mailbox.Id);
+
+        var response = await SendAsync(factory, client, HttpMethod.Put, $"/api/mailboxes/{mailbox.Id}", MailboxBody("Work", null));
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        using var verify = factory.Services.CreateScope();
+        var verifyDatabase = verify.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        Assert.Equal(new DateOnly(2024, 5, 6), (await verifyDatabase.Mailboxes.SingleAsync()).SyncFromDate);
+    }
+
+    [Fact]
+    public async Task FutureSyncFromDateIsRejected()
+    {
+        using var factory = CreateFactory();
+        await factory.InitializeDatabaseAsync();
+        var mailbox = await factory.CreateMailboxAsync("Existing");
+        using var client = factory.CreateHttpsClient();
+        var tomorrow = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(1).ToString("yyyy-MM-dd");
+
+        var create = await SendAsync(factory, client, HttpMethod.Post, "/api/mailboxes", MailboxBody("Work", tomorrow));
+        factory.Authorize(client, mailbox.Id);
+        var update = await SendAsync(factory, client, HttpMethod.Put, $"/api/mailboxes/{mailbox.Id}", MailboxBody("Existing", tomorrow));
+
+        Assert.Equal(HttpStatusCode.BadRequest, create.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, update.StatusCode);
+    }
+
+    private static TestWebApplicationFactory CreateFactory() =>
+        new(configureServices: services =>
+        {
+            services.AddSingleton<IImapMailboxClient>(new TestImapMailboxClient());
+            services.AddSingleton<IEmailClassifier>(new TestEmailClassifier(
+                (_, _, _) => Task.FromResult<IReadOnlyList<CategoryProbability>>([])));
+        });
+
+    private static object MailboxBody(string name, string? syncFromDate) => new
+    {
+        name,
+        host = "imap.example.test",
+        port = 993,
+        username = "owner@example.test",
+        password = "app-secret",
+        categoryGroupIds = Array.Empty<Guid>(),
+        syncFromDate,
+    };
+
+    private static async Task<HttpResponseMessage> SendAsync(
+        TestWebApplicationFactory factory, HttpClient client, HttpMethod method, string url, object body)
+    {
+        var token = await factory.GetAntiforgeryTokenAsync(client);
+        using var request = new HttpRequestMessage(method, url) { Content = JsonContent.Create(body) };
+        request.Headers.Add("X-CSRF-TOKEN", token);
+        return await client.SendAsync(request);
+    }
 }

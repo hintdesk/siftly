@@ -15,7 +15,8 @@ public sealed record MailboxRequest(
     [param: Range(1, 65535)] int Port,
     [param: Required, StringLength(320, MinimumLength = 1)] string Username,
     [param: Required, StringLength(1024, MinimumLength = 1)] string Password,
-    [param: Required] Guid[] CategoryGroupIds);
+    [param: Required] Guid[] CategoryGroupIds,
+    DateOnly? SyncFromDate = null);
 
 public sealed record MailboxResponse(
     Guid Id,
@@ -23,7 +24,8 @@ public sealed record MailboxResponse(
     string Host,
     int Port,
     string Username,
-    IReadOnlyList<Guid> CategoryGroupIds);
+    IReadOnlyList<Guid> CategoryGroupIds,
+    DateOnly SyncFromDate);
 
 public sealed record MailboxCreatedResponse(MailboxResponse Mailbox, string Token, Guid InitialJobId);
 

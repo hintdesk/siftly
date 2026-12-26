@@ -48,6 +48,9 @@ public static class DatabaseInitializer
                     """ALTER TABLE "Mailboxes" ADD COLUMN IF NOT EXISTS "BodyKeyVerifier" text""",
                     cancellationToken);
                 await database.Database.ExecuteSqlRawAsync(
+                    """ALTER TABLE "Mailboxes" ADD COLUMN IF NOT EXISTS "SyncFromDate" date NOT NULL DEFAULT (CURRENT_DATE - 7)""",
+                    cancellationToken);
+                await database.Database.ExecuteSqlRawAsync(
                     """ALTER TABLE "EmailMessages" DROP COLUMN IF EXISTS "IsBodyEncrypted" """,
                     cancellationToken);
                 await database.Database.ExecuteSqlRawAsync(

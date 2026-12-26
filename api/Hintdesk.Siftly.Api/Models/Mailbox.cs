@@ -13,7 +13,10 @@ public sealed class Mailbox
     public string? BodyKeyVerifier { get; set; }
     public long? LastUidValidity { get; set; }
     public uint? LastSyncedUid { get; set; }
+    public DateOnly SyncFromDate { get; set; } = DefaultSyncFromDate();
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    public static DateOnly DefaultSyncFromDate() => DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-7);
 
     public ICollection<CategoryGroup> CategoryGroups { get; set; } = new List<CategoryGroup>();
     public ICollection<MailboxGroupAssignment> GroupAssignments { get; set; } = new List<MailboxGroupAssignment>();
