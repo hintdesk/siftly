@@ -87,6 +87,31 @@ describe('Dashboard', () => {
     expect(items[0].querySelector<HTMLElement>('[aria-hidden="true"] > span')?.style.width).toBe('50%');
   });
 
+  it('summarises the mailbox in the header subtitle instead of stat cards', () => {
+    const fixture = render({
+      mailboxId: 'mailbox-1', totalEmails: 20,
+      categories: [
+        { categoryId: 'category-1', name: 'Billing', count: 12 },
+        { categoryId: 'category-2', name: 'Technical', count: 8 },
+      ],
+    });
+
+    const subtitle = (fixture.nativeElement as HTMLElement).querySelector('#dashboard-summary')!;
+    expect(subtitle.textContent?.replace(/\s+/g, ' ').trim())
+      .toBe('work@example.test·20 emails·2 categories');
+    expect(fixture.nativeElement.querySelector('dl')).toBeNull();
+  });
+
+  it('uses singular labels for a single email and category', () => {
+    const fixture = render({
+      mailboxId: 'mailbox-1', totalEmails: 1,
+      categories: [{ categoryId: 'category-1', name: 'Billing', count: 1 }],
+    });
+
+    expect((fixture.nativeElement as HTMLElement).querySelector('#dashboard-summary')!.textContent
+      ?.replace(/\s+/g, ' ').trim()).toBe('work@example.test·1 email·1 category');
+  });
+
   it('shows an empty state when the mailbox has no labelled emails', () => {
     const fixture = render({
       mailboxId: 'mailbox-1', totalEmails: 0,

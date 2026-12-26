@@ -55,31 +55,25 @@ function emailPreview(body: string): string {
   selector: 'app-dashboard',
   template: `
     <section class="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-      <div class="flex flex-wrap items-end justify-between gap-4">
-        <div>
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div class="min-w-0">
           <p class="text-sm font-medium text-indigo-600">Dashboard</p>
-          <h1 class="mt-1 text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">{{ selectedMailboxName() }}</h1>
+          <h1 class="mt-1 truncate text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">{{ selectedMailboxName() }}</h1>
           @if (mailboxes()[0]; as mailbox) {
-            <p class="mt-1 text-sm text-slate-500">{{ mailbox.username }}</p>
+            <p id="dashboard-summary" class="mt-1.5 flex flex-wrap items-center gap-x-2 text-sm text-slate-500">
+              <span class="truncate">{{ mailbox.username }}</span>
+              @if (dashboard(); as data) {
+                <span aria-hidden="true" class="text-slate-300">·</span>
+                <span><span class="font-semibold tabular-nums text-slate-700">{{ data.totalEmails }}</span> {{ data.totalEmails === 1 ? 'email' : 'emails' }}</span>
+                <span aria-hidden="true" class="text-slate-300">·</span>
+                <span><span class="font-semibold tabular-nums text-slate-700">{{ data.categories.length }}</span> {{ data.categories.length === 1 ? 'category' : 'categories' }}</span>
+              }
+            </p>
           }
         </div>
-        <div class="flex flex-wrap items-center gap-3">
-          @if (dashboard(); as data) {
-            <dl class="flex gap-3">
-              <div class="card px-4 py-2.5">
-                <dt class="text-xs font-medium text-slate-500">Emails</dt>
-                <dd class="text-lg font-semibold tabular-nums text-slate-900">{{ data.totalEmails }}</dd>
-              </div>
-              <div class="card px-4 py-2.5">
-                <dt class="text-xs font-medium text-slate-500">Categories</dt>
-                <dd class="text-lg font-semibold tabular-nums text-slate-900">{{ data.categories.length }}</dd>
-              </div>
-            </dl>
-          }
-          <button id="dashboard-sync" type="button" class="btn-primary" [disabled]="jobs.busy()" (click)="jobs.start('sync')">
-            <app-icon name="sync" [class.animate-spin]="jobs.busy()" /> {{ jobs.busy() ? 'Syncing…' : 'Sync' }}
-          </button>
-        </div>
+        <button id="dashboard-sync" type="button" class="btn-primary shrink-0" [disabled]="jobs.busy()" (click)="jobs.start('sync')">
+          <app-icon name="sync" [class.animate-spin]="jobs.busy()" /> {{ jobs.busy() ? 'Syncing…' : 'Sync' }}
+        </button>
       </div>
 
       @if (errorMessage()) {

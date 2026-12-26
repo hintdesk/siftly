@@ -32,14 +32,18 @@ be decrypted with the new password.
 The frontend sends `/api` requests to its own origin. Start the API with its
 HTTPS profile on `https://localhost:7041`; the Angular development server
 proxies `/api` requests to it. Node.js must trust the ASP.NET Core development
-certificate. On Windows PowerShell, export its public certificate and start
-the frontend in the same shell:
+certificate. Trust it once in Windows, then start the frontend:
 
 ```powershell
-dotnet dev-certs https --export-path "$env:TEMP\siftly-devcert.pem" --format PEM
-$env:NODE_EXTRA_CA_CERTS = "$env:TEMP\siftly-devcert.pem"
-npm start
+dotnet dev-certs https --trust
+npm run start:windows
 ```
+
+`start:windows` runs `ng serve` with Node's `--use-system-ca` option, so Node
+uses the Windows certificate store. If the proxy still reports
+`self-signed certificate`, remove expired `CN=localhost` ASP.NET development
+certificates from the current user's trusted root store: when several
+certificates share that name, Node may pick the wrong one.
 
 For deployment, the frontend Helm chart routes `/api` to the backend at the
 ingress while keeping browser requests on the frontend origin. See
